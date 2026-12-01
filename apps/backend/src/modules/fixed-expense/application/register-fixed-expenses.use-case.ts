@@ -49,7 +49,8 @@ export class RegisterFixedExpensesUseCase {
           categoryId: s.categoryId,
           amount: s.amount,
           memo: s.memo,
-          transactionDate: toTargetDate(s.transactionDate, period.targetYear, period.targetMonthIndex)
+          transactionDate: toTargetDate(s.transactionDate, period.targetYear, period.targetMonthIndex),
+          autoRegisteredYn: true
         })),
         new Date()
       );

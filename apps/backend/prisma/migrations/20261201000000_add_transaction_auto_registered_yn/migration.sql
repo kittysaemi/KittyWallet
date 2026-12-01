@@ -1,0 +1,2 @@
+-- AlterTable
+ALTER TABLE "TRANSACTION" ADD COLUMN "auto_registered_yn" BOOLEAN NOT NULL DEFAULT false;

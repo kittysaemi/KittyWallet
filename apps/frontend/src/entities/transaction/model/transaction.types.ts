@@ -17,6 +17,8 @@ export interface TransactionItem {
   next_month_cash_yn?: boolean;
   /** "고정지출" 체크 여부. 카드 일시불 지출 거래에서만 true일 수 있다. */
   fixed_expense_yn?: boolean;
+  /** 카드 고정지출 예약 작업이 자동으로 만든 거래인지 여부. */
+  auto_registered_yn?: boolean;
   created_at: string;
   updated_at: string;
   installment_id?: number | null;

@@ -177,6 +177,19 @@ describe("WalletTransactionsPage — ACCOUNT", () => {
     expect(await screen.findByText(/320,000원/)).toBeInTheDocument();
   });
 
+  it("shows the automatic-registration mark for an automatically registered expense", async () => {
+    mockedTransactionApi.getTransactions.mockResolvedValue(
+      makeTxPage([{ ...makeTx(1), memo: "구독료", auto_registered_yn: true }], 1)
+    );
+
+    render(<WalletTransactionsPage walletType="ACCOUNT" />, {
+      wrapper: createWrapper("ACCOUNT", "1")
+    });
+
+    expect(await screen.findByText("구독료")).toBeInTheDocument();
+    expect(screen.getByLabelText("자동 등록")).toHaveTextContent("✔️");
+  });
+
   it("renders empty state when no transactions", async () => {
     mockedTransactionApi.getTransactions.mockResolvedValue(makeTxPage());
 

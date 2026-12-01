@@ -74,7 +74,13 @@ describe("RegisterFixedExpensesUseCase", () => {
     expect(repo.findSourceTransactions).toHaveBeenCalledWith([7n], d("2026-09-01"), d("2026-09-30"));
     const rows = repo.createAll.mock.calls[0][0];
     expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ userId: 7n, walletId: 3n, categoryId: 3n, memo: "tving" });
+    expect(rows[0]).toMatchObject({
+      userId: 7n,
+      walletId: 3n,
+      categoryId: 3n,
+      memo: "tving",
+      autoRegisteredYn: true
+    });
     expect(iso(rows[0].transactionDate)).toBe("2026-10-18");
   });
 

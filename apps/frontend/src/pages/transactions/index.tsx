@@ -132,6 +132,7 @@ const TransactionCard: React.FC<TransactionCardProps> = ({ item, iconMap, catego
   const navigate = useNavigate();
   const iconId = categoryIconMap.get(item.category_id);
   const icon = iconId ? iconMap.get(iconId) : undefined;
+  const isAutoRegisteredExpense = item.transaction_type === "EXPENSE" && item.auto_registered_yn === true;
 
   return (
     <div
@@ -158,10 +159,13 @@ const TransactionCard: React.FC<TransactionCardProps> = ({ item, iconMap, catego
       <div className="min-w-0 flex-1">
         <p className="flex min-w-0 items-center gap-1 text-sm font-medium text-[var(--color-text-primary)]">
           <span className="truncate">{item.category_name}</span>
-          {item.memo && (
+          {(item.memo || isAutoRegisteredExpense) && (
             <>
               <span className="shrink-0 text-[var(--color-text-caption)]">·</span>
-              <span className="truncate text-[var(--color-text-secondary)]">{item.memo}</span>
+              {item.memo && <span className="truncate text-[var(--color-text-secondary)]">{item.memo}</span>}
+              {isAutoRegisteredExpense && (
+                <span className="shrink-0" role="img" aria-label="자동 등록">✔️</span>
+              )}
             </>
           )}
         </p>
