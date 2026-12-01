@@ -1,3 +1,10 @@
+# [1.56.0](https://github.com/kittysaemi/KittyWallet/compare/v1.55.1...v1.56.0) (2026-12-01)
+
+
+### Features
+
+* **transactions:** 자동등록 거래 표시 추가 ([12dd22e](https://github.com/kittysaemi/KittyWallet/commit/12dd22e06d77f2c25bb7a2e715b34196e98aa59e))
+
 ## [1.55.1](https://github.com/kittysaemi/KittyWallet/compare/v1.55.0...v1.55.1) (2026-11-16)
 
 
