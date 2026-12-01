@@ -159,6 +159,7 @@ describe("TransactionsPage error cases", () => {
             transaction_type: "EXPENSE",
             amount: 12000,
             memo: "점심",
+            auto_registered_yn: true,
             transaction_date: "2026-06-02",
             created_at: "2026-06-02T00:00:00Z",
             updated_at: "2026-06-02T00:00:00Z"
@@ -177,6 +178,7 @@ describe("TransactionsPage error cases", () => {
 
     expect(await screen.findByText("식비")).toBeInTheDocument();
     expect(screen.getByText("점심")).toBeInTheDocument();
+    expect(screen.getByLabelText("자동 등록")).toHaveTextContent("✔️");
   });
 
   it("shows offline state and disables query retry while offline", async () => {

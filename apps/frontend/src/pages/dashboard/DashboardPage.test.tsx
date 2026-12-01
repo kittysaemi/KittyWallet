@@ -57,7 +57,8 @@ const makeTx = (id: number, date: string) => ({
   category_name: `카테고리${id}`,
   transaction_type: "EXPENSE" as const,
   amount: 1000 * id,
-  memo: null,
+  memo: null as string | null,
+  auto_registered_yn: false,
   transaction_date: date,
   created_at: `${date}T00:00:00Z`,
   updated_at: `${date}T00:00:00Z`
@@ -132,6 +133,17 @@ describe("DashboardPage — 최근 내역", () => {
       expect(await screen.findByText(item.category_name)).toBeInTheDocument();
     }
     expect(screen.queryByText("최근 거래가 없습니다.")).not.toBeInTheDocument();
+  });
+
+  it("shows the automatic-registration mark for an automatically registered expense", async () => {
+    mockedDashboardApi.getDashboard.mockResolvedValue(
+      dashboardResponse([{ ...makeTx(1, "2026-08-21"), memo: "구독료", auto_registered_yn: true }])
+    );
+
+    render(<DashboardPage />, { wrapper: createWrapper() });
+
+    expect(await screen.findByText("구독료")).toBeInTheDocument();
+    expect(screen.getByLabelText("자동 등록")).toHaveTextContent("✔️");
   });
 
   it("shows the empty state when the backend returns no recent transactions", async () => {

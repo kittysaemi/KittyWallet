@@ -31,6 +31,7 @@ function makeTx(overrides: Record<string, unknown> = {}) {
     transferGroupId: null,
     nextMonthCashYn: false,
     fixedExpenseYn: false,
+    autoRegisteredYn: false,
     deletedYn: false,
     syncedAt: new Date("2026-06-20T03:00:00Z"),
     createdAt: new Date("2026-06-20T03:00:00Z"),

@@ -153,6 +153,7 @@ describe("DashboardRepository", () => {
           amount: { toNumber: () => 100000 },
           interest: 0,
           memo: null,
+          autoRegisteredYn: true,
           transactionDate: new Date("2026-08-01T00:00:00.000Z"),
           createdAt: new Date("2026-08-01T00:00:00.000Z"),
           updatedAt: new Date("2026-08-01T00:00:00.000Z"),
@@ -171,6 +172,7 @@ describe("DashboardRepository", () => {
       expect(item.installment_seq).toBe(1);
       expect(item.installment_total_count).toBe(3);
       expect(item.installment_original_amount).toBe(300000);
+      expect(item.auto_registered_yn).toBe(true);
     });
   });
 });

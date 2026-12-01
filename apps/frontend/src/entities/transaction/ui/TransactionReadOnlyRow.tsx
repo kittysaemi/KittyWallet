@@ -34,6 +34,7 @@ export const TransactionReadOnlyRow: React.FC<TransactionReadOnlyRowProps> = ({
   const navigate = useNavigate();
   const isIncome = tx.transaction_type === "INCOME";
   const isTransfer = isTransferTransaction(tx);
+  const isAutoRegisteredExpense = tx.transaction_type === "EXPENSE" && tx.auto_registered_yn === true;
   const iconId = categoryIconMap.get(tx.category_id);
   const icon = iconId ? iconMap.get(iconId) : undefined;
   const target = linkTo(tx.transaction_id);
@@ -69,10 +70,13 @@ export const TransactionReadOnlyRow: React.FC<TransactionReadOnlyRowProps> = ({
               계좌이동
             </span>
           )}
-          {tx.memo && (
+          {(tx.memo || isAutoRegisteredExpense) && (
             <>
               <span className="shrink-0 text-[var(--color-text-caption)]">·</span>
-              <span className="truncate text-[var(--color-text-secondary)]">{tx.memo}</span>
+              {tx.memo && <span className="truncate text-[var(--color-text-secondary)]">{tx.memo}</span>}
+              {isAutoRegisteredExpense && (
+                <span className="shrink-0" role="img" aria-label="자동 등록">✔️</span>
+              )}
             </>
           )}
         </p>

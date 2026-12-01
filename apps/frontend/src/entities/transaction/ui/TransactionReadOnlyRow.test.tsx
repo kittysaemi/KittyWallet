@@ -68,6 +68,16 @@ describe("TransactionReadOnlyRow", () => {
     expect(screen.getByText("점심")).toBeInTheDocument();
   });
 
+  it("shows the automatic-registration mark beside the memo for automatically registered expenses", () => {
+    renderRow({ tx: makeTx({ memo: "구독료", auto_registered_yn: true }) });
+    expect(screen.getByLabelText("자동 등록")).toHaveTextContent("✔️");
+  });
+
+  it("does not show the automatic-registration mark for manually registered expenses", () => {
+    renderRow({ tx: makeTx({ memo: "구독료", auto_registered_yn: false }) });
+    expect(screen.queryByLabelText("자동 등록")).not.toBeInTheDocument();
+  });
+
   it("shows wallet name when showWallet is true (default)", () => {
     renderRow();
     expect(screen.getByText("생활통장")).toBeInTheDocument();

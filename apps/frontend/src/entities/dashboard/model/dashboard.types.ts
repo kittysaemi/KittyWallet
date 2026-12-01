@@ -35,6 +35,8 @@ export interface DashboardTransaction {
   interest?: number;
   memo: string | null;
   transaction_date: string;
+  /** 카드 고정지출 예약 작업이 자동으로 만든 거래인지 여부. */
+  auto_registered_yn?: boolean;
   created_at: string;
   updated_at: string;
   installment_seq?: number | null;

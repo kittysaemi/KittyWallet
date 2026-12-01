@@ -21,7 +21,7 @@ vi.mock("../../entities/transaction/api/transactionApi", () => ({
 
 const empty = { success: true as const, data: { items: [] }, error: null };
 
-const makeTx = (id: number, memo: string) => ({
+const makeTx = (id: number, memo: string, autoRegistered = false) => ({
   transaction_id: id,
   wallet_type: "CARD" as const,
   wallet_id: 1,
@@ -32,6 +32,7 @@ const makeTx = (id: number, memo: string) => ({
   transaction_type: "EXPENSE" as const,
   amount: 1000,
   memo,
+  auto_registered_yn: autoRegistered,
   transaction_date: "2025-01-10",
   created_at: "2025-01-10T00:00:00.000Z",
   updated_at: "2025-01-10T00:00:00.000Z"
@@ -81,7 +82,7 @@ describe("거래 검색 - 키워드 검색 (#353)", () => {
 
   it("키워드를 서버 검색 조건으로 보내고, 최근 거래가 아니라 서버가 찾은 결과를 표시한다", async () => {
     vi.mocked(transactionApi.getTransactions).mockResolvedValue(
-      listPage([makeTx(1, "오래된 처방")], 1, 1) as never
+      listPage([makeTx(1, "오래된 처방", true)], 1, 1) as never
     );
     render(<TransactionSearchPage />, { wrapper: createWrapper() });
 
@@ -91,6 +92,7 @@ describe("거래 검색 - 키워드 검색 (#353)", () => {
     await userEvent.click(screen.getByRole("button", { name: "검색" }));
 
     expect(await screen.findByText("오래된 처방")).toBeInTheDocument();
+    expect(screen.getByLabelText("자동 등록")).toHaveTextContent("✔️");
     expect(transactionApi.getTransactions).toHaveBeenLastCalledWith({
       keyword: "마운자로",
       page: 1,

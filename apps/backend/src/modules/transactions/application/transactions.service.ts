@@ -101,6 +101,8 @@ export interface TransactionItem {
   transaction_date: string;
   next_month_cash_yn: boolean;
   fixed_expense_yn: boolean;
+  /** 카드 고정지출 예약 작업이 자동으로 생성한 거래인지 여부. */
+  auto_registered_yn: boolean;
   created_at: string;
   updated_at: string;
   installment_id?: number | null;
@@ -641,6 +643,7 @@ export class TransactionsService {
       transaction_date: t.transactionDate.toISOString().split("T")[0],
       next_month_cash_yn: t.nextMonthCashYn,
       fixed_expense_yn: t.fixedExpenseYn,
+      auto_registered_yn: t.autoRegisteredYn,
       created_at: t.createdAt.toISOString(),
       updated_at: t.updatedAt.toISOString(),
       ...(t.installmentId ? { installment_id: Number(t.installmentId) } : {}),

@@ -41,6 +41,7 @@ export interface RecentTransactionData {
   interest: number;
   memo: string | null;
   transaction_date: string;
+  auto_registered_yn: boolean;
   created_at: string;
   updated_at: string;
   installment_seq: number | null;
@@ -240,6 +241,7 @@ export class DashboardRepository {
       interest: t.interest,
       memo: t.memo,
       transaction_date: t.transactionDate.toISOString().split("T")[0],
+      auto_registered_yn: t.autoRegisteredYn,
       created_at: t.createdAt.toISOString(),
       updated_at: t.updatedAt.toISOString(),
       installment_seq: t.installmentSeq ?? null,

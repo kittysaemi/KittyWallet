@@ -21,6 +21,8 @@ export interface FixedExpenseCreateRow {
   amount: Prisma.Decimal;
   memo: string | null;
   transactionDate: Date;
+  /** 예약 작업이 만든 거래임을 목록 화면에서 식별하기 위한 값. */
+  autoRegisteredYn: true;
 }
 
 @Injectable()
@@ -94,6 +96,8 @@ export class FixedExpenseRepository {
           memo: row.memo,
           transactionDate: row.transactionDate,
           fixedExpenseYn: true,
+          // 사용자가 직접 고정지출로 체크한 원본과 구분하기 위해, 예약 작업이 만든 거래만 표시한다.
+          autoRegisteredYn: row.autoRegisteredYn,
           deletedYn: false,
           syncedAt
         }))
