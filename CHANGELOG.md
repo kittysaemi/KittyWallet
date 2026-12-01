@@ -1,3 +1,10 @@
+## [1.56.1](https://github.com/kittysaemi/KittyWallet/compare/v1.56.0...v1.56.1) (2026-12-01)
+
+
+### Bug Fixes
+
+* **transactions:** 기존 고정지출 표시 이관 ([8e8b8e9](https://github.com/kittysaemi/KittyWallet/commit/8e8b8e9cb0021bc4d9b788ca77cabd23757ac993))
+
 # [1.56.0](https://github.com/kittysaemi/KittyWallet/compare/v1.55.1...v1.56.0) (2026-12-01)
 
 
