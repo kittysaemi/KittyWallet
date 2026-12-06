@@ -6,6 +6,7 @@ import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { transactionApi } from "../../entities/transaction/api/transactionApi";
 import { invalidateTransactionRelatedQueries } from "../../entities/transaction/lib/invalidateTransactionQueries";
 import { isTransferTransaction } from "../../entities/transaction/lib/isTransfer";
+import { categoryDisplayName } from "../../entities/transaction/lib/splitAllocations";
 import { invalidateTransactionCaches } from "../../pwa/cache/cacheInvalidation";
 import { addOfflineTransaction } from "../../pwa/indexed-db/repositories/offlineTransaction.repository";
 import { enqueueSyncItem } from "../../pwa/indexed-db/repositories/syncQueue.repository";
@@ -16,7 +17,10 @@ import { categoryApi } from "../../entities/category/api/categoryApi";
 import { iconApi } from "../../entities/icon/api/iconApi";
 import type { IconItem } from "../../entities/icon/model/icon.types";
 import { IconRenderer } from "../../shared/ui/IconRenderer";
-import type { InstallmentInfo } from "../../entities/transaction/model/transaction.types";
+import type {
+  InstallmentInfo,
+  TransactionAllocation
+} from "../../entities/transaction/model/transaction.types";
 import { STALE_TIME } from "../../shared/constants/queryConfig";
 
 function formatAmount(amount: number, type: "INCOME" | "EXPENSE"): string {
@@ -73,6 +77,52 @@ const Row: React.FC<RowProps> = ({ label, value, icon }) => (
 function fmt(n: number): string {
   return n.toLocaleString("ko-KR");
 }
+
+// 나눠 등록 항목(#461). 항목은 독립 거래가 아니라 결제를 카테고리별로 나눈 내역이며 읽기 전용으로 표시한다.
+const AllocationSection: React.FC<{
+  allocations: TransactionAllocation[];
+  /** 없으면(할부) 총액 줄을 표시하지 않는다. */
+  totalLabel?: string;
+  iconMap: Map<number, IconItem>;
+}> = ({ allocations, totalLabel, iconMap }) => {
+  const total = allocations.reduce((sum, item) => sum + item.amount, 0);
+  return (
+    <div
+      className="mt-4 rounded-2xl border border-[var(--color-border-primary)] bg-[var(--color-bg-card)] shadow-[0_4px_16px_var(--color-card-shadow)]"
+      data-testid="allocation-section"
+    >
+      <div className="border-b border-[var(--color-border-secondary)] px-5 py-4">
+        <p className="text-sm font-semibold text-[var(--color-text-primary)]">
+          나눈 항목 ({allocations.length}개)
+        </p>
+      </div>
+      <ul className="divide-y divide-[var(--color-border-secondary)]">
+        {allocations.map((item) => (
+          <li key={item.sort_order} className="flex items-center gap-3 px-5 py-3 text-sm">
+            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--color-bg-secondary)]">
+              {getIcon(iconMap, item.icon_id ?? undefined)}
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="truncate font-medium text-[var(--color-text-primary)]">{item.category_name}</p>
+              {item.item_name && (
+                <p className="truncate text-xs text-[var(--color-text-secondary)]">{item.item_name}</p>
+              )}
+            </div>
+            <span className="shrink-0 font-medium text-[var(--color-text-primary)]">
+              {item.amount.toLocaleString("ko-KR")}원
+            </span>
+          </li>
+        ))}
+      </ul>
+      {totalLabel && (
+        <div className="flex justify-between border-t border-[var(--color-border-secondary)] px-5 py-3 text-sm">
+          <span className="text-[var(--color-text-secondary)]">{totalLabel}</span>
+          <span className="font-semibold text-[var(--color-text-primary)]">{total.toLocaleString("ko-KR")}원</span>
+        </div>
+      )}
+    </div>
+  );
+};
 
 const InstallmentSection: React.FC<{
   seq: number;
@@ -361,7 +411,9 @@ const TransactionDetailPage: React.FC = () => {
               </div>
 
               {/* 카테고리명 */}
-              <p className="text-sm font-medium text-white/80">{tx.category_name}</p>
+              <p className="text-sm font-medium text-white/80">
+                {categoryDisplayName(tx)}
+              </p>
 
               {/* 금액 */}
               <p className="mt-2 text-4xl font-bold tracking-tight text-white">
@@ -425,6 +477,14 @@ const TransactionDetailPage: React.FC = () => {
               {tx.memo && <Row label="메모" value={tx.memo} />}
             </div>
           </div>
+
+          {tx.category_split_yn && (tx.allocations?.length ?? 0) > 0 && (
+            <AllocationSection
+              allocations={tx.allocations ?? []}
+              totalLabel={tx.installment_info ? undefined : "결제 총액"}
+              iconMap={iconMap}
+            />
+          )}
 
           {tx.installment_seq != null && tx.installment_total_count != null && tx.installment_info && (
             <>

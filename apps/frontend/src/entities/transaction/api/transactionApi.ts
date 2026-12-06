@@ -7,6 +7,8 @@ import type {
   CreateTransactionResult,
   CreateTransferRequest,
   DeleteTransactionResult,
+  ReclassifyInstallmentRequest,
+  ReclassifyInstallmentResult,
   TransactionDetailItem,
   TransactionItem,
   TransactionListData,
@@ -95,6 +97,18 @@ export const transactionApi = {
   ): Promise<ApiResponse<CreateTransactionResult>> => {
     const res = await apiClient.post<ApiResponse<CreateTransactionResult>>(
       `/transactions/${id}/convert-to-installment`,
+      data
+    );
+    return res.data;
+  },
+
+  /** 할부 재분류(#461): 진행 중·완료 할부의 전체 결제를 카테고리별 항목으로 나눈다(전체 교체, 온라인 전용). */
+  reclassifyInstallment: async (
+    installmentId: number,
+    data: ReclassifyInstallmentRequest
+  ): Promise<ApiResponse<ReclassifyInstallmentResult>> => {
+    const res = await apiClient.put<ApiResponse<ReclassifyInstallmentResult>>(
+      `/transactions/installments/${installmentId}/allocations`,
       data
     );
     return res.data;

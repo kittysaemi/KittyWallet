@@ -101,6 +101,24 @@ describe("거래 검색 - 키워드 검색 (#353)", () => {
     expect(screen.getByText("총 1건")).toBeInTheDocument();
   });
 
+  it("검색 결과의 나눈 거래는 표시 이름을 그대로 보여주고 \"외 N\"을 붙이지 않는다 (#461)", async () => {
+    vi.mocked(transactionApi.getTransactions).mockResolvedValue(
+      listPage(
+        [{ ...makeTx(1, "장보기 메모"), category_split_yn: true, split_display_name: "마트 장보기" } as ReturnType<typeof makeTx>],
+        1,
+        1
+      ) as never
+    );
+    render(<TransactionSearchPage />, { wrapper: createWrapper() });
+    await userEvent.clear(screen.getByPlaceholderText("검색어를 입력하세요"));
+    await userEvent.type(screen.getByPlaceholderText("검색어를 입력하세요"), "장보기");
+    await userEvent.click(screen.getByRole("button", { name: "검색" }));
+
+    expect(await screen.findByText("마트 장보기")).toBeInTheDocument();
+    expect(screen.queryByText("마운자로")).not.toBeInTheDocument();
+    expect(screen.queryByText(/외 \d/)).not.toBeInTheDocument();
+  });
+
   it("목록 끝까지 스크롤하면 다음 페이지를 자동으로 이어 불러온다", async () => {
     const firstPage = Array.from({ length: 50 }, (_, i) => makeTx(i + 1, `메모 ${i + 1}`));
     vi.mocked(transactionApi.getTransactions).mockImplementation(async (params) =>

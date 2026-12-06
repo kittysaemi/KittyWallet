@@ -10,6 +10,7 @@ import {
   WalletType
 } from "@prisma/client";
 import { PrismaService } from "../../../database/prisma.service";
+import { AllocationInput } from "../domain/allocation.policy";
 import { BalanceViolationError } from "../domain/errors";
 
 export type TransactionWithCategory = Transaction & { category: Category };
@@ -63,6 +64,10 @@ export interface CreateTransactionInput {
   installmentTotalCount?: number | null;
   nextMonthCashYn?: boolean;
   fixedExpenseYn?: boolean;
+  /** 나눠 등록 항목(#461). 있으면 결제와 항목을 한 번의 트랜잭션으로 저장하고 category_split_yn=true로 둔다. */
+  allocations?: AllocationInput[];
+  /** 나눈 결제 표시 이름(#461). allocations와 함께만 저장한다. */
+  splitDisplayName?: string | null;
 }
 
 export interface CreateInstallmentInput {
@@ -75,6 +80,34 @@ export interface CreateInstallmentInput {
   memo?: string | null;
   syncClientId?: bigint | null;
   clientTempId?: string | null;
+  /** 나눠 등록 항목(#461). 최초 원금 기준이며 회차 거래에는 항목을 만들지 않는다. */
+  allocations?: AllocationInput[];
+  /** 나눈 할부 표시 이름(#461). allocations와 함께만 저장한다. */
+  splitDisplayName?: string | null;
+  /** 일시불→할부 전환(#461)에서 할부 생성과 같은 트랜잭션으로 소프트 삭제할 원거래 ID. */
+  replaceTransactionId?: bigint;
+}
+
+/** 거래 수정(#461)의 나눠 등록 항목 변경. items가 null이면 항목을 모두 삭제(나눔 해제)한다. */
+export interface AllocationChange {
+  userId: bigint;
+  items: AllocationInput[] | null;
+}
+
+/** 나눠 등록 항목 선택 가능 여부 확인용 카테고리 정보(사용자 기준 표시 여부 반영). */
+export interface AllocationCategoryInfo {
+  categoryId: bigint;
+  show: boolean;
+}
+
+/** 나눠 등록 항목(#461) 조회 결과. 일시불(TRANSACTION_ITEM)과 할부(CARD_INSTALLMENT_ITEM)가 같은 형태를 쓴다. */
+export interface AllocationRecord {
+  categoryId: bigint;
+  categoryName: string;
+  iconId: bigint;
+  amount: Prisma.Decimal;
+  itemName: string | null;
+  sortOrder: number;
 }
 
 export type AccountBalanceTransaction = Pick<
@@ -204,6 +237,46 @@ export class TransactionsRepository {
     });
   }
 
+  // 나눠 등록 항목(#461)은 조회 시 숨김 처리(show=false)된 카테고리도 그대로 표시하므로 카테고리 조건을 두지 않는다.
+  // 상위 결제가 삭제(deleted_yn)된 경우는 호출하는 쪽이 상위를 먼저 조회하면서 걸러낸다.
+  async findTransactionAllocations(
+    transactionId: bigint,
+    userId: bigint
+  ): Promise<AllocationRecord[]> {
+    const rows = await this.prisma.transactionItem.findMany({
+      where: { transactionId, userId },
+      include: { category: { select: { categoryName: true, iconId: true } } },
+      orderBy: { sortOrder: "asc" }
+    });
+    return rows.map((row) => ({
+      categoryId: row.categoryId,
+      categoryName: row.category.categoryName,
+      iconId: row.category.iconId,
+      amount: row.amount,
+      itemName: row.itemName,
+      sortOrder: row.sortOrder
+    }));
+  }
+
+  async findInstallmentAllocations(
+    installmentId: bigint,
+    userId: bigint
+  ): Promise<AllocationRecord[]> {
+    const rows = await this.prisma.cardInstallmentItem.findMany({
+      where: { installmentId, userId },
+      include: { category: { select: { categoryName: true, iconId: true } } },
+      orderBy: { sortOrder: "asc" }
+    });
+    return rows.map((row) => ({
+      categoryId: row.categoryId,
+      categoryName: row.category.categoryName,
+      iconId: row.category.iconId,
+      amount: row.amount,
+      itemName: row.itemName,
+      sortOrder: row.sortOrder
+    }));
+  }
+
   createInstallmentWithTransactions(
     installmentInput: CreateInstallmentInput,
     now: Date
@@ -218,7 +291,24 @@ export class TransactionsRepository {
           installmentMonths: installmentInput.installmentMonths,
           purchaseDate: installmentInput.purchaseDate,
           memo: installmentInput.memo ?? null,
-          deletedYn: false
+          deletedYn: false,
+          ...(installmentInput.allocations
+            ? {
+                categorySplitYn: true,
+                splitDisplayName: installmentInput.splitDisplayName ?? null,
+                installmentItems: {
+                  createMany: {
+                    data: installmentInput.allocations.map((item, index) => ({
+                      userId: installmentInput.userId,
+                      categoryId: item.categoryId,
+                      amount: item.amount,
+                      itemName: item.itemName,
+                      sortOrder: index + 1
+                    }))
+                  }
+                }
+              }
+            : {})
         }
       });
 
@@ -266,6 +356,15 @@ export class TransactionsRepository {
           }
         });
         transactions.push(transaction);
+      }
+
+      // 일시불→할부 전환(#461): 원거래 삭제와 할부·회차·항목 생성을 한 트랜잭션으로 처리한다.
+      // 원거래는 카드 거래라 계좌 잔액 변경이 없다.
+      if (installmentInput.replaceTransactionId !== undefined) {
+        await tx.transaction.update({
+          where: { transactionId: installmentInput.replaceTransactionId },
+          data: { deletedYn: true }
+        });
       }
 
       return { installment, transactions };
@@ -362,6 +461,86 @@ export class TransactionsRepository {
     });
   }
 
+  /**
+   * 나눠 등록 항목에 쓸 카테고리 정보. 기본 카테고리는 사용자별 설정(show)이 있으면 그 값을, 없으면
+   * 카테고리 값을 표시 여부로 쓴다(카테고리 목록 조회와 같은 기준). 접근할 수 없는 카테고리는 결과에 없다.
+   */
+  async findAllocationCategories(
+    categoryIds: bigint[],
+    userId: bigint
+  ): Promise<AllocationCategoryInfo[]> {
+    const rows = await this.prisma.category.findMany({
+      where: { categoryId: { in: categoryIds }, OR: [{ isDefault: true }, { userId }] },
+      select: {
+        categoryId: true,
+        show: true,
+        isDefault: true,
+        categoryUserSettings: { where: { userId }, take: 1, select: { show: true } }
+      }
+    });
+    return rows.map((row) => ({
+      categoryId: row.categoryId,
+      show: row.isDefault ? (row.categoryUserSettings[0]?.show ?? row.show) : row.show
+    }));
+  }
+
+  /** 소유자와 무관하게 삭제되지 않은 할부를 조회한다(타인 할부는 호출하는 쪽이 AUTH_009로 구분한다). */
+  findInstallmentById(installmentId: bigint): Promise<CardInstallment | null> {
+    return this.prisma.cardInstallment.findFirst({ where: { installmentId, deletedYn: false } });
+  }
+
+  /**
+   * 고정지출 자동등록 항목의 월별 등록 기록에 연결된 거래인지(#462). 이 브랜치에는 월별 등록 기록이 없어
+   * 항상 false이며, #462 병합 시 월별 등록 기록(transaction_id) 조회로 교체해야 한다.
+   */
+  async isLinkedToFixedExpenseAutoItem(_transactionId: bigint): Promise<boolean> {
+    return false;
+  }
+
+  /**
+   * 할부 재분류(#461): 할부 행을 잠근 뒤 항목을 전체 교체하고 나눔 여부·대표 카테고리를 갱신한다.
+   * 회차 거래의 날짜·금액·이자와 최초 원금은 건드리지 않으며, 회차의 카테고리만 대표 카테고리로 맞춘다
+   * (처음부터 나눠 등록한 할부와 같은 저장 상태). items가 null이면 항목을 삭제하고 단일 카테고리로 되돌린다.
+   */
+  replaceInstallmentAllocations(
+    installmentId: bigint,
+    userId: bigint,
+    categoryId: bigint,
+    items: AllocationInput[] | null,
+    splitDisplayName: string | null = null
+  ): Promise<CardInstallment> {
+    return this.prisma.$transaction(async (tx) => {
+      // 같은 할부에 대한 동시 요청은 행 잠금으로 직렬 처리하고 마지막 저장을 반영한다.
+      await tx.$queryRaw`SELECT installment_id FROM "CARD_INSTALLMENT" WHERE installment_id = ${installmentId} FOR UPDATE`;
+      await tx.cardInstallmentItem.deleteMany({ where: { installmentId } });
+      if (items) {
+        await tx.cardInstallmentItem.createMany({
+          data: items.map((item, index) => ({
+            installmentId,
+            userId,
+            categoryId: item.categoryId,
+            amount: item.amount,
+            itemName: item.itemName,
+            sortOrder: index + 1
+          }))
+        });
+      }
+      await tx.transaction.updateMany({
+        where: { installmentId, deletedYn: false },
+        data: { categoryId }
+      });
+      return tx.cardInstallment.update({
+        where: { installmentId },
+        // 나눔 해제(items=null)이면 표시 이름도 삭제한다.
+        data: {
+          categoryId,
+          categorySplitYn: items !== null,
+          splitDisplayName: items !== null ? splitDisplayName : null
+        }
+      });
+    });
+  }
+
   async sumCardExpense(
     userId: bigint,
     walletId: bigint,
@@ -394,8 +573,26 @@ export class TransactionsRepository {
   }
 
   create(input: CreateTransactionInput): Promise<Transaction> {
+    // 나눠 등록(#461): 중첩 쓰기는 Prisma가 하나의 트랜잭션으로 처리하므로 결제만 저장되는 상태가 생기지 않는다.
     return this.prisma.transaction.create({
       data: {
+        ...(input.allocations
+          ? {
+              categorySplitYn: true,
+              splitDisplayName: input.splitDisplayName ?? null,
+              transactionItems: {
+                createMany: {
+                  data: input.allocations.map((item, index) => ({
+                    userId: input.userId,
+                    categoryId: item.categoryId,
+                    amount: item.amount,
+                    itemName: item.itemName,
+                    sortOrder: index + 1
+                  }))
+                }
+              }
+            }
+          : {}),
         user: { connect: { userId: input.userId } },
         category: { connect: { categoryId: input.categoryId } },
         walletId: input.walletId,
@@ -468,13 +665,30 @@ export class TransactionsRepository {
   updateWithBalances(
     transactionId: bigint,
     updateData: Prisma.TransactionUpdateInput,
-    balanceChanges: Array<{ accountId: bigint; delta: number }>
+    balanceChanges: Array<{ accountId: bigint; delta: number }>,
+    allocationChange?: AllocationChange
   ): Promise<Transaction> {
     return this.prisma.$transaction(async (tx) => {
       const transaction = await tx.transaction.update({
         where: { transactionId },
         data: updateData
       });
+      // 나눠 등록 항목(#461)은 전체 교체한다. 결제와 항목은 한 트랜잭션으로 수정한다.
+      if (allocationChange) {
+        await tx.transactionItem.deleteMany({ where: { transactionId } });
+        if (allocationChange.items) {
+          await tx.transactionItem.createMany({
+            data: allocationChange.items.map((item, index) => ({
+              transactionId,
+              userId: allocationChange.userId,
+              categoryId: item.categoryId,
+              amount: item.amount,
+              itemName: item.itemName,
+              sortOrder: index + 1
+            }))
+          });
+        }
+      }
       for (const change of balanceChanges) {
         if (change.delta < 0) {
           const updated = await tx.account.update({

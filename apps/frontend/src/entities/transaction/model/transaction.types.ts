@@ -19,6 +19,16 @@ export interface TransactionItem {
   fixed_expense_yn?: boolean;
   /** 카드 고정지출 예약 작업이 자동으로 만든 거래인지 여부. */
   auto_registered_yn?: boolean;
+  /**
+   * 카드 결제 나눠 등록 여부(#461). true이면 category_id·category_name은 대표 카테고리이고
+   * 항목은 거래 상세의 allocations로 조회한다. 할부 회차는 소속 할부의 나눔 여부이다.
+   */
+  category_split_yn?: boolean;
+  /**
+   * 나눈 결제의 표시 이름(#461). 나눈 결제의 카테고리 자리에 그대로 표시한다("외 N" 없음).
+   * 나누지 않은 결제와 표시 이름이 없는 기존 나눔 데이터는 null이며 대표 카테고리명(category_name)을 표시한다.
+   */
+  split_display_name?: string | null;
   created_at: string;
   updated_at: string;
   installment_id?: number | null;
@@ -47,8 +57,27 @@ export interface InstallmentInfo {
   installment_items: InstallmentItem[];
 }
 
+/** 나눠 등록 항목(#461). 독립 거래가 아니며 거래 상세에서만 내려온다. */
+export interface TransactionAllocation {
+  category_id: number;
+  category_name: string;
+  icon_id: number | null;
+  amount: number;
+  item_name: string | null;
+  sort_order: number;
+}
+
+/** 나눠 등록 항목 요청(#461). 배열 순서가 표시 순서이다. */
+export interface AllocationInput {
+  category_id: number;
+  amount: number;
+  item_name?: string;
+}
+
 export interface TransactionDetailItem extends TransactionItem {
   installment_info?: InstallmentInfo | null;
+  /** 나눠 등록 항목(sort_order 오름차순). 나누지 않은 결제는 빈 배열이다. */
+  allocations?: TransactionAllocation[];
 }
 
 export interface TransactionListData {
@@ -62,7 +91,8 @@ export interface TransactionListData {
 export interface CreateTransactionRequest {
   wallet_type: "ACCOUNT" | "CARD";
   wallet_id: number;
-  category_id: number;
+  /** allocations를 보내면 선택 사항이며 서버가 대표 카테고리를 정한다. */
+  category_id?: number;
   transaction_type: "INCOME" | "EXPENSE";
   amount: number;
   memo?: string;
@@ -71,10 +101,16 @@ export interface CreateTransactionRequest {
   installment?: { installment_months: number };
   next_month_cash_yn?: boolean;
   fixed_expense_yn?: boolean;
+  /** 카드 결제 나눠 등록 항목(#461). 온라인 전용이며 Sync Queue payload에는 넣지 않는다. */
+  allocations?: AllocationInput[];
+  /** 나눈 결제 표시 이름(#461). allocations와 함께 보낸다. */
+  split_display_name?: string;
 }
 
 export interface CreateTransactionResult {
   transaction_id: number;
+  category_split_yn?: boolean;
+  split_display_name?: string | null;
   updated_at: string;
   synced_at: string | null;
   installment_id?: number;
@@ -93,6 +129,13 @@ export interface UpdateTransactionRequest {
   next_month_cash_yn?: boolean;
   fixed_expense_yn?: boolean;
   timezone?: string;
+  /**
+   * 나눠 등록 항목(#461). 배열이면 전체 교체, null이면 나눔 해제(category_id를 함께 보낸다),
+   * 미전달이면 기존 항목 유지. 온라인 전용이며 Sync Queue payload에는 넣지 않는다.
+   */
+  allocations?: AllocationInput[] | null;
+  /** 나눈 결제 표시 이름(#461). allocations 배열과 함께 보낼 때만 반영된다(null 해제 시 서버가 삭제). */
+  split_display_name?: string;
 }
 
 export interface UpdateTransactionResult {
@@ -102,6 +145,23 @@ export interface UpdateTransactionResult {
   transaction_type: string;
   amount: number;
   transaction_date: string;
+  category_split_yn?: boolean;
+  updated_at: string;
+}
+
+/** 할부 재분류 요청(#461). allocations가 null이면 나눔 해제이며 category_id가 필요하다. */
+export interface ReclassifyInstallmentRequest {
+  allocations: AllocationInput[] | null;
+  category_id?: number;
+  /** 나눈 할부 표시 이름(#461). 나눔 해제 시 서버가 삭제한다. */
+  split_display_name?: string;
+}
+
+export interface ReclassifyInstallmentResult {
+  installment_id: number;
+  category_split_yn: boolean;
+  split_display_name?: string | null;
+  allocations: TransactionAllocation[];
   updated_at: string;
 }
 

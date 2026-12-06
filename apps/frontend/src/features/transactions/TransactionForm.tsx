@@ -9,7 +9,18 @@ import { addOfflineTransaction } from "../../pwa/indexed-db/repositories/offline
 import { enqueueSyncItem } from "../../pwa/indexed-db/repositories/syncQueue.repository";
 import { usePwaStore } from "../../pwa/state/pwa.store";
 import { runSyncQueue } from "../../pwa/sync/syncQueue.service";
-import type { TransactionItem } from "../../entities/transaction/model/transaction.types";
+import type { TransactionDetailItem } from "../../entities/transaction/model/transaction.types";
+import {
+  FALLBACK_SPLIT_DISPLAY_NAME,
+  allocationsToItems,
+  formatSplitSummary,
+  isSameSplit,
+  itemsToAllocationInputs,
+  pickRepresentativeItem,
+  sumItems,
+  type SplitItem
+} from "../../entities/transaction/lib/splitAllocations";
+import { CategorySplitSheet, type SplitCategoryOption } from "./CategorySplitSheet";
 import { accountApi } from "../../entities/account/api/accountApi";
 import { cardApi } from "../../entities/card/api/cardApi";
 import { categoryApi } from "../../entities/category/api/categoryApi";
@@ -49,11 +60,16 @@ function createSchema(today: string, skipFutureDateCheck = false) {
     });
 }
 
+const SPLIT_SUM_MISMATCH_MESSAGE = "나눈 항목 합계가 금액과 다릅니다. 나누기에서 항목을 다시 맞춰주세요.";
+const SPLIT_ONLINE_ONLY_MESSAGE = "카테고리를 나눈 결제는 온라인에서만 저장할 수 있습니다.";
+export const SPLIT_RESET_WARNING = "지갑을 바꾸면 나눈 항목 입력이 사라집니다.";
+
 // 메인 폼
 interface TransactionFormProps {
   onSuccess: () => void;
   onCreated?: (draft: { transaction_date: string; amount: number; memo?: string }) => void;
-  initialData?: TransactionItem;
+  /** 수정 화면에서는 거래 상세 응답(나눠 등록 항목 allocations 포함)을 전달한다. */
+  initialData?: TransactionDetailItem;
   transactionId?: number;
   readOnly?: boolean;
   futureInstallment?: boolean;
@@ -113,6 +129,21 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
   );
   const [errors, setErrors] = React.useState<Record<string, string>>({});
   const [apiError, setApiError] = React.useState<string>("");
+
+  // 카드 결제 나눠 등록(#461). null이면 단일 카테고리이다. 수정 화면에서는 저장된 항목으로 시작한다.
+  // 할부 회차 거래도 같은 항목 편집 창으로 나눈다(항목은 결제 전체에 적용되고 합계 기준은 최초 원금이다).
+  const savedSplit = React.useMemo<SplitItem[] | null>(
+    () => (initialData?.category_split_yn ? allocationsToItems(initialData.allocations) : null),
+    [initialData]
+  );
+  const savedDisplayName = initialData?.category_split_yn ? (initialData.split_display_name ?? null) : null;
+  const [appliedSplit, setAppliedSplit] = React.useState<SplitItem[] | null>(savedSplit);
+  // 나눈 결제의 표시 이름(#461). 나눈 입력과 함께 초기화된다. null이면 표시 이름 없음(대표 카테고리명 표시).
+  const [appliedDisplayName, setAppliedDisplayName] = React.useState<string | null>(savedDisplayName);
+  const [showSplitSheet, setShowSplitSheet] = React.useState(false);
+  const [splitSheetError, setSplitSheetError] = React.useState("");
+  // 나눈 입력이 있는 상태에서 카드가 아닌 지갑으로 바뀔 때 띄우는 경고(확인 전까지 변경을 보류한다).
+  const [pendingReset, setPendingReset] = React.useState<DropdownOption | null>(null);
 
   React.useEffect(() => {
     if (!receiptDraft || isEditMode) return;
@@ -181,6 +212,25 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
     [categoriesQuery.data]
   );
 
+  // 나눠 등록 항목 편집 창의 카테고리 선택지. 이미 저장된 항목이 쓰는 숨김 카테고리는 계속 표시한다
+  // (새로 선택하는 것만 막는 정책, 거래정책 8.5.2).
+  const splitCategoryOptions: SplitCategoryOption[] = React.useMemo(() => {
+    const options = categoryOptions.map((option) => ({ id: Number(option.id), label: option.label }));
+    const known = new Set(options.map((option) => option.id));
+    for (const allocation of initialData?.allocations ?? []) {
+      if (!known.has(allocation.category_id)) {
+        known.add(allocation.category_id);
+        options.push({ id: allocation.category_id, label: allocation.category_name });
+      }
+    }
+    return options;
+  }, [categoryOptions, initialData]);
+
+  const categoryNameOf = React.useCallback(
+    (id: number) => splitCategoryOptions.find((option) => option.id === id)?.label ?? "카테고리",
+    [splitCategoryOptions]
+  );
+
   const createMutation = useMutation({
     mutationFn: transactionApi.createTransaction,
     onSuccess: (_result, variables) => {
@@ -204,8 +254,56 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
   });
 
   const convertMutation = useMutation({
-    mutationFn: (months: number) =>
-      transactionApi.convertToInstallment(transactionId!, { installment_months: months, timezone }),
+    // 나눈 항목을 바꾼 채로 할부 전환하면 먼저 항목을 저장한 뒤 전환한다(전환은 저장된 항목을 할부 항목으로 보존한다).
+    mutationFn: async ({
+      months,
+      splitUpdate
+    }: {
+      months: number;
+      splitUpdate?: Parameters<typeof transactionApi.updateTransaction>[1];
+    }) => {
+      if (splitUpdate) await transactionApi.updateTransaction(transactionId!, splitUpdate);
+      return transactionApi.convertToInstallment(transactionId!, {
+        installment_months: months,
+        timezone
+      });
+    },
+    onSuccess: () => {
+      invalidateTransactionRelatedQueries(queryClient);
+      void invalidateTransactionCaches();
+      onSuccess();
+    },
+    onError: (error: unknown) => setApiError(toSupportErrorMessage(error))
+  });
+
+  // 할부 회차 수정(#461): 나눈 항목을 바꿨다면 재분류를 먼저 저장한 뒤 이자·메모를 저장한다.
+  // 항목 검증 오류(TX_010·TX_011 등)는 재분류에서 쓰기 전에 거절되므로 아무것도 저장되지 않는다.
+  // 재분류만 저장되고 이자 저장이 실패하면 상세를 다시 불러와 저장된 항목을 반영한다(재시도는 멱등).
+  const installmentSaveMutation = useMutation({
+    mutationFn: async ({
+      installmentId,
+      reclassify,
+      interest,
+      memo: nextMemo
+    }: {
+      installmentId: number;
+      reclassify: Parameters<typeof transactionApi.reclassifyInstallment>[1];
+      interest: number;
+      memo?: string;
+    }) => {
+      await transactionApi.reclassifyInstallment(installmentId, reclassify);
+      try {
+        await transactionApi.updateTransaction(transactionId!, {
+          interest,
+          memo: nextMemo,
+          timezone
+        });
+      } catch (error) {
+        invalidateTransactionRelatedQueries(queryClient);
+        void invalidateTransactionCaches();
+        throw error;
+      }
+    },
     onSuccess: () => {
       invalidateTransactionRelatedQueries(queryClient);
       void invalidateTransactionCaches();
@@ -227,8 +325,13 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
   // 체크박스 표시와 무관하다.
   const isInstallmentInput =
     isInstallmentTx || (!!installmentMonthsStr && parseInt(installmentMonthsStr, 10) >= 2);
+  // 나눠 등록한 결제는 고정지출 체크 대상이 아니다(고정지출 연결 거래는 단일 카테고리만 허용, #461).
   const fixedExpenseTypeEligible =
-    walletType === "CARD" && walletId > 0 && txType === "EXPENSE" && !isInstallmentInput;
+    walletType === "CARD" &&
+    walletId > 0 &&
+    txType === "EXPENSE" &&
+    !isInstallmentInput &&
+    !appliedSplit;
   const fixedExpenseVisible =
     fixedExpenseTypeEligible &&
     networkStatus === "online" &&
@@ -238,6 +341,13 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
     : fixedExpenseTypeEligible
       ? {}
       : { fixed_expense_yn: false };
+
+  // 나눈 입력을 초기화한다(카테고리도 다시 고르게 한다: 화면정의 "나누기 취소").
+  function resetSplit() {
+    setAppliedSplit(null);
+    setAppliedDisplayName(null);
+    setCategoryId(0);
+  }
 
   function handleTxTypeChange(type: "INCOME" | "EXPENSE") {
     setTxType(type);
@@ -251,6 +361,23 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
   }
 
   function handleWalletSelect(option: DropdownOption) {
+    // 카드 → 다른 카드는 경고 없이 나눈 입력을 유지하고, 카드가 아닌 지갑으로 바꿀 때만 경고 후 초기화한다.
+    if (appliedSplit && String(option.id).startsWith("ACCOUNT")) {
+      setPendingReset(option);
+      return;
+    }
+    applyWalletSelect(option);
+  }
+
+  function confirmPendingReset() {
+    const pending = pendingReset;
+    setPendingReset(null);
+    if (!pending) return;
+    resetSplit();
+    applyWalletSelect(pending);
+  }
+
+  function applyWalletSelect(option: DropdownOption) {
     const key = String(option.id);
     const newWalletType = key.startsWith("ACCOUNT") ? "ACCOUNT" : "CARD";
     const numericId = parseInt(key.split("-")[1], 10);
@@ -277,6 +404,33 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
         return;
       }
       setErrors({});
+      const installmentSplitChanged = !splitUnchanged;
+      if (installmentSplitChanged && !navigator.onLine) {
+        setApiError(SPLIT_ONLINE_ONLY_MESSAGE);
+        return;
+      }
+      if (installmentSplitChanged && initialData?.installment_id) {
+        if (appliedSplit && sumItems(appliedSplit) !== splitTotal) {
+          setErrors({ category_id: SPLIT_SUM_MISMATCH_MESSAGE });
+          return;
+        }
+        if (!appliedSplit && categoryId <= 0) {
+          setErrors({ category_id: "나누기를 해제하려면 적용할 카테고리를 선택해주세요." });
+          return;
+        }
+        installmentSaveMutation.mutate({
+          installmentId: initialData.installment_id,
+          reclassify: appliedSplit
+            ? {
+                allocations: itemsToAllocationInputs(appliedSplit),
+                ...(appliedDisplayName ? { split_display_name: appliedDisplayName } : {})
+              }
+            : { allocations: null, category_id: categoryId },
+          interest: interestAmount,
+          memo: memo || undefined
+        });
+        return;
+      }
       if (!navigator.onLine) {
         void (async () => {
           try {
@@ -329,6 +483,29 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
       return;
     }
 
+    // 나눈 항목 합계와 결제 금액(할부는 최초 원금)이 달라진 채로는 저장하지 않는다. 서버는 비례 재배분하지 않는다.
+    if (appliedSplit && sumItems(appliedSplit) !== splitTotalFor(parsed.data.amount)) {
+      setErrors({ amount: SPLIT_SUM_MISMATCH_MESSAGE });
+      return;
+    }
+    if (!navigator.onLine && (appliedSplit || savedSplit)) {
+      setApiError(SPLIT_ONLINE_ONLY_MESSAGE);
+      return;
+    }
+    // 나눠 등록 요청 필드(#461). 나눈 입력이 있으면 항목 전체를 보내고, 저장된 나눔을 해제했으면 null을 보낸다.
+    // 표시 이름은 allocations 배열과 함께만 보낸다(해제 시 서버가 삭제).
+    const splitPayload: {
+      allocations?: ReturnType<typeof itemsToAllocationInputs> | null;
+      split_display_name?: string;
+    } = appliedSplit
+        ? {
+            allocations: itemsToAllocationInputs(appliedSplit),
+            ...(appliedDisplayName ? { split_display_name: appliedDisplayName } : {})
+          }
+        : isEditMode && savedSplit
+          ? { allocations: null }
+          : {};
+
     const installmentMonths =
       !isEditMode && walletType === "CARD" && txType === "EXPENSE" && installmentMonthsStr
         ? parseInt(installmentMonthsStr, 10)
@@ -370,7 +547,12 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
           ? parseInt(installmentMonthsStr, 10)
           : undefined;
       if (convertMonths && convertMonths >= 2) {
-        convertMutation.mutate(convertMonths);
+        convertMutation.mutate({
+          months: convertMonths,
+          splitUpdate: splitUnchanged
+            ? undefined
+            : { category_id: parsed.data.category_id, ...splitPayload, timezone }
+        });
         return;
       }
       updateMutation.mutate({
@@ -383,6 +565,7 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
         transaction_date: parsed.data.transaction_date,
         ...nextMonthCashPayload,
         ...fixedExpensePayload,
+        ...splitPayload,
         timezone
       });
     } else {
@@ -391,13 +574,20 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
         timezone,
         ...installmentPayload,
         ...nextMonthCashPayload,
-        ...fixedExpensePayload
+        ...fixedExpensePayload,
+        ...(appliedSplit
+          ? {
+              allocations: itemsToAllocationInputs(appliedSplit),
+              ...(appliedDisplayName ? { split_display_name: appliedDisplayName } : {})
+            }
+          : {})
       });
       void runSyncQueue(queryClient);
     }
   }
 
-  const isSaving = mutation.isPending || convertMutation.isPending || readOnly;
+  const isSaving =
+    mutation.isPending || convertMutation.isPending || installmentSaveMutation.isPending || readOnly;
   const isLoading = accountsQuery.isLoading || cardsQuery.isLoading || iconsQuery.isLoading;
 
   const insufficientBalance = React.useMemo(() => {
@@ -425,10 +615,71 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
   // 카드 지갑 선택 중이거나 카드 할부 거래일 때 수입 불가
   const incomeDisabled = walletType === "CARD" || isInstallmentTx;
 
+  // 나눠 등록(#461): 카드 지출(일시불·할부 회차)이고 온라인일 때 카테고리 행 오른쪽에 `나누기` 버튼을 표시한다.
+  // 카드가 아닌 지갑·수입·자동등록 거래에는 표시하지 않는다.
+  const online = networkStatus === "online";
+  const splitButtonVisible =
+    walletType === "CARD" &&
+    walletId > 0 &&
+    txType === "EXPENSE" &&
+    !initialData?.auto_registered_yn &&
+    !readOnly &&
+    online;
+  const amountValue = amountStr ? parseInt(amountStr.replace(/,/g, ""), 10) : 0;
+  // 항목 합계 기준: 일시불은 결제 금액, 할부는 최초 원금(이자는 나누지 않는다).
+  function splitTotalFor(amount: number): number {
+    return isInstallmentTx ? (initialData?.installment_info?.original_amount ?? 0) : amount;
+  }
+  const splitTotal = splitTotalFor(amountValue);
+  const splitSumMismatch = !!appliedSplit && sumItems(appliedSplit) !== splitTotal;
+  // 나눈 항목·표시 이름이 저장된 값과 같은지(바꾸지 않았으면 재분류·항목 저장을 생략한다).
+  const splitUnchanged = isSameSplit(appliedSplit, savedSplit) && appliedDisplayName === savedDisplayName;
+  // 오프라인에서는 나눈 항목을 저장할 수 없다. 할부는 이자만 큐에 저장하므로 항목을 바꾼 경우에만 막는다.
+  const splitOnlineBlocked = isInstallmentTx
+    ? !online && !splitUnchanged
+    : !online && !!appliedSplit;
+  // 나눈 할부의 나누기를 해제한 뒤에는 적용할 카테고리를 다시 골라야 한다.
+  const installmentReleased = isInstallmentTx && !!savedSplit && !appliedSplit;
+
   // 필수 필드가 모두 채워지고 잔액 문제가 없을 때만 제출 가능
   const canSubmit = isInstallmentTx
-    ? !isSaving
-    : !isSaving && !insufficientBalance && walletId > 0 && categoryId > 0 && !!amountStr;
+    ? !isSaving && !splitSumMismatch && !splitOnlineBlocked && (!installmentReleased || categoryId > 0)
+    : !isSaving &&
+      !insufficientBalance &&
+      !splitSumMismatch &&
+      !splitOnlineBlocked &&
+      walletId > 0 &&
+      categoryId > 0 &&
+      !!amountStr;
+
+  function openSplitSheet() {
+    setSplitSheetError("");
+    if (!(splitTotal > 0)) {
+      setErrors((e) => ({ ...e, amount: "나누기 전에 금액을 먼저 입력해주세요." }));
+      return;
+    }
+    setShowSplitSheet(true);
+  }
+
+  function confirmSplit(items: SplitItem[], displayName: string) {
+    if (items.length === 1 && isInstallmentTx && !savedSplit) {
+      // 나누지 않은 할부의 단일 카테고리 변경은 허용 여부가 정해지지 않아 항목을 2개 이상 요구한다.
+      setSplitSheetError("할부는 항목을 2개 이상으로 나눠야 합니다.");
+      return;
+    }
+    if (items.length === 1) {
+      // 항목이 1개면 나눈 것이 아니라 단일 카테고리 선택과 같다.
+      setAppliedSplit(null);
+      setAppliedDisplayName(null);
+      setCategoryId(items[0].categoryId);
+    } else {
+      setAppliedSplit(items);
+      setAppliedDisplayName(displayName);
+      setCategoryId(pickRepresentativeItem(items).categoryId);
+    }
+    setErrors((e) => ({ ...e, category_id: "", amount: "" }));
+    setShowSplitSheet(false);
+  }
 
   const toggleBase =
     "flex-1 min-h-11 rounded-xl text-sm font-semibold transition border focus:outline-none";
@@ -440,6 +691,7 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
     "bg-[var(--color-bg-card)] border-[var(--color-border-primary)] text-[var(--color-text-caption)] opacity-40 cursor-not-allowed";
 
   return (
+    <>
     <form onSubmit={handleSubmit} noValidate className="flex flex-col gap-5">
       {/* 미래 할부 안내 */}
       {futureInstallment && (
@@ -663,21 +915,52 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
           })()}
       </div>
 
-      {/* 카테고리 드롭다운 */}
+      {/* 카테고리 드롭다운 + 나누기(#461). 나눈 상태에서는 대표 카테고리와 항목 수(예: "식비 외 2")를 표시한다 */}
       <div className="flex flex-col gap-1.5">
         <p className="text-sm font-medium text-[var(--color-text-secondary)]">카테고리</p>
-        <IconDropdown
-          options={categoryOptions}
-          value={categoryId || undefined}
-          placeholder={categoriesQuery.isLoading ? "불러오는 중..." : "카테고리 선택"}
-          onChange={(opt) => {
-            setCategoryId(Number(opt.id));
-            setErrors((e) => ({ ...e, category_id: "" }));
-          }}
-          error={errors.category_id}
-          iconMap={iconMap}
-          disabled={isSaving || categoriesQuery.isLoading || isInstallmentTx}
-        />
+        <div className="flex items-start gap-2">
+          <div className="min-w-0 flex-1">
+            {appliedSplit ? (
+              <div
+                data-testid="split-summary"
+                className="flex min-h-11 items-center rounded-xl border border-[var(--color-border-primary)] bg-[var(--color-bg-input)] px-3 py-2 text-sm text-[var(--color-text-primary)]"
+              >
+                {formatSplitSummary(appliedSplit, appliedDisplayName, categoryNameOf)}
+              </div>
+            ) : (
+              <IconDropdown
+                options={categoryOptions}
+                value={categoryId || undefined}
+                placeholder={categoriesQuery.isLoading ? "불러오는 중..." : "카테고리 선택"}
+                onChange={(opt) => {
+                  setCategoryId(Number(opt.id));
+                  setErrors((e) => ({ ...e, category_id: "" }));
+                }}
+                error={errors.category_id}
+                iconMap={iconMap}
+                disabled={
+                  isSaving || categoriesQuery.isLoading || (isInstallmentTx && !installmentReleased)
+                }
+              />
+            )}
+          </div>
+          {splitButtonVisible && (
+            <button
+              type="button"
+              onClick={openSplitSheet}
+              disabled={isSaving}
+              className="min-h-11 shrink-0 rounded-xl border border-[var(--color-border-primary)] bg-[var(--color-bg-secondary)] px-3 text-sm font-semibold text-[var(--color-text-secondary)] transition hover:bg-[var(--color-primary-soft)] disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              나누기
+            </button>
+          )}
+        </div>
+        {appliedSplit && splitSumMismatch && (
+          <p className="text-xs text-[var(--color-danger)]">{SPLIT_SUM_MISMATCH_MESSAGE}</p>
+        )}
+        {splitOnlineBlocked && (
+          <p className="text-xs text-[var(--color-text-secondary)]">{SPLIT_ONLINE_ONLY_MESSAGE}</p>
+        )}
       </div>
 
       {/* 메모 */}
@@ -743,5 +1026,61 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
         </Button>
       )}
     </form>
+
+    {showSplitSheet && (
+      <CategorySplitSheet
+        totalLabel={isInstallmentInput ? "나눌 금액" : "결제 총액"}
+        totalAmount={splitTotal}
+        categoryOptions={splitCategoryOptions}
+        appliedItems={appliedSplit}
+        firstRowCategoryId={categoryId}
+        displayNameDefault={categoryId > 0 ? categoryNameOf(categoryId) : FALLBACK_SPLIT_DISPLAY_NAME}
+        appliedDisplayName={appliedDisplayName}
+        canRelease={!!appliedSplit}
+        errorMessage={splitSheetError}
+        onConfirm={confirmSplit}
+        onRelease={() => {
+          resetSplit();
+          setShowSplitSheet(false);
+        }}
+        onClose={() => setShowSplitSheet(false)}
+      />
+    )}
+
+    {pendingReset && (
+      <div className="fixed inset-0 z-[70] flex items-end justify-center bg-black/40 px-4 pb-8 sm:items-center sm:pb-0">
+        <section
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="split-reset-title"
+          aria-describedby="split-reset-message"
+          className="w-full max-w-[400px] rounded-2xl border border-[var(--color-border-primary)] bg-[var(--color-bg-card)] p-6 shadow-xl"
+        >
+          <h2 id="split-reset-title" className="mb-2 text-base font-bold text-[var(--color-text-primary)]">
+            나눈 항목 초기화
+          </h2>
+          <p id="split-reset-message" className="mb-4 text-sm text-[var(--color-text-secondary)]">
+            {SPLIT_RESET_WARNING}
+          </p>
+          <div className="flex gap-3">
+            <button
+              type="button"
+              onClick={() => setPendingReset(null)}
+              className="min-h-11 flex-1 rounded-xl border border-[var(--color-border-primary)] bg-[var(--color-bg-secondary)] text-sm font-medium text-[var(--color-text-secondary)]"
+            >
+              취소
+            </button>
+            <button
+              type="button"
+              onClick={confirmPendingReset}
+              className="min-h-11 flex-1 rounded-xl bg-[var(--color-primary)] text-sm font-semibold text-[var(--color-text-primary)]"
+            >
+              확인
+            </button>
+          </div>
+        </section>
+      </div>
+    )}
+    </>
   );
 };

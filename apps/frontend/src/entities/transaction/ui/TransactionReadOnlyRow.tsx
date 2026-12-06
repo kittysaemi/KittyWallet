@@ -4,6 +4,7 @@ import type { TransactionItem } from "../model/transaction.types";
 import type { IconItem } from "../../icon/model/icon.types";
 import { IconRenderer } from "../../../shared/ui/IconRenderer";
 import { isTransferTransaction } from "../lib/isTransfer";
+import { categoryDisplayName } from "../lib/splitAllocations";
 
 function fmt(n: number): string {
   return n.toLocaleString("ko-KR");
@@ -64,7 +65,7 @@ export const TransactionReadOnlyRow: React.FC<TransactionReadOnlyRowProps> = ({
       </div>
       <div className="min-w-0 flex-1">
         <p className="flex min-w-0 items-center gap-1 text-sm font-medium text-[var(--color-text-primary)]">
-          <span className="truncate">{tx.category_name}</span>
+          <span className="truncate">{categoryDisplayName(tx)}</span>
           {isTransfer && (
             <span className="shrink-0 inline-block rounded px-1 py-0.5 text-[10px] font-medium leading-none bg-[var(--color-primary-soft)] text-[var(--color-primary)]">
               계좌이동

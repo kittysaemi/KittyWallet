@@ -1,3 +1,4 @@
+import { HttpException } from "@nestjs/common";
 import { SyncService } from "../src/modules/sync/application/sync.service";
 import { TransactionsService } from "../src/modules/transactions/application/transactions.service";
 import { PrismaService } from "../src/database/prisma.service";
@@ -392,5 +393,105 @@ describe("SyncService - n월 현금 동일 사용 (next_month_cash_yn, #426)", (
     const calls = (mockTransactionsService.updateTransaction as jest.Mock).mock.calls;
     expect(calls[0][0]).toMatchObject({ nextMonthCashYn: false });
     expect(calls[1][0].nextMonthCashYn).toBeUndefined();
+  });
+});
+
+describe("SyncService - 카드 결제 나눠 등록 (#461, 온라인 전용)", () => {
+  let service: SyncService;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    service = new SyncService(mockPrisma, mockTransactionsService);
+    (mockPrisma.syncClient.upsert as jest.Mock).mockResolvedValue(BASE_CLIENT);
+    (mockPrisma.syncClient.update as jest.Mock).mockResolvedValue(BASE_CLIENT);
+    (mockPrisma.syncHistory.create as jest.Mock).mockResolvedValue({});
+    (mockPrisma.transaction.findFirst as jest.Mock).mockResolvedValue(null);
+    (mockPrisma.transaction.update as jest.Mock).mockResolvedValue({});
+  });
+
+  it("CREATE payload에 allocations가 있어도 서비스로 전달하지 않는다(Sync Queue payload에는 allocations가 없다)", async () => {
+    (mockTransactionsService.createTransaction as jest.Mock).mockResolvedValue({
+      transaction_id: 300,
+      updated_at: NOW_ISO,
+      synced_at: null
+    });
+
+    await service.upload({
+      userId: 1n,
+      clientId: "client-1",
+      items: [
+        {
+          client_temp_id: "temp-split-1",
+          server_id: null,
+          sync_action: "CREATE",
+          payload: {
+            wallet_type: "CARD",
+            wallet_id: 1,
+            category_id: 2,
+            transaction_type: "EXPENSE",
+            amount: 60000,
+            transaction_date: "2026-06-20",
+            allocations: [{ category_id: 1, amount: 60000 }]
+          }
+        }
+      ]
+    });
+
+    const call = (mockTransactionsService.createTransaction as jest.Mock).mock.calls[0][0];
+    expect(call).not.toHaveProperty("allocations");
+    expect(call).toMatchObject({ categoryId: 2n, amount: 60000 });
+  });
+
+  it("UPDATE payload에 allocations가 있어도 서비스로 전달하지 않는다", async () => {
+    (mockTransactionsService.updateTransaction as jest.Mock).mockResolvedValue({
+      transaction_id: 300,
+      wallet_type: "CARD",
+      wallet_id: 1,
+      transaction_type: "EXPENSE",
+      amount: 60000,
+      transaction_date: "2026-06-20",
+      category_split_yn: false,
+      updated_at: NOW_ISO
+    });
+
+    await service.upload({
+      userId: 1n,
+      clientId: "client-1",
+      items: [
+        {
+          client_temp_id: "temp-split-2",
+          server_id: 300,
+          sync_action: "UPDATE",
+          payload: { memo: "메모", allocations: [{ category_id: 1, amount: 60000 }] }
+        }
+      ]
+    });
+
+    const call = (mockTransactionsService.updateTransaction as jest.Mock).mock.calls[0][0];
+    expect(call).not.toHaveProperty("allocations");
+  });
+
+  it("나눈 결제의 금액·카테고리를 allocations 없이 바꾸는 오프라인 UPDATE는 TX_010 오류로 FAILED 처리한다", async () => {
+    (mockTransactionsService.updateTransaction as jest.Mock).mockRejectedValue(
+      new HttpException(
+        { code: "TX_010", message: "나눈 결제의 금액을 바꾸려면 나눈 항목도 함께 보내야 합니다." },
+        400
+      )
+    );
+
+    const result = await service.upload({
+      userId: 1n,
+      clientId: "client-1",
+      items: [
+        {
+          client_temp_id: "temp-split-3",
+          server_id: 300,
+          sync_action: "UPDATE",
+          payload: { amount: 70000 }
+        }
+      ]
+    });
+
+    expect(result.items[0]).toMatchObject({ sync_result: "FAILED", error_code: "TX_010" });
   });
 });

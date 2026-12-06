@@ -3,9 +3,19 @@ import { Prisma, TransactionType, WalletType } from "@prisma/client";
 import { AppException } from "../../../common/exceptions/app.exception";
 import { getTodayInTimezone } from "../../../common/utils/date.util";
 import { resolveTimezoneSetting } from "../../settings/domain/settings-policy";
+import {
+  AllocationInput,
+  assertAllocationSum,
+  normalizeAllocations,
+  normalizeSplitDisplayName,
+  pickRepresentativeCategoryId
+} from "../domain/allocation.policy";
 import { BalanceViolationError, TransferGroupMismatchError } from "../domain/errors";
+import { assertSplitEligible } from "../domain/split-eligibility.policy";
 import {
   AccountBalanceTransaction,
+  AllocationChange,
+  AllocationRecord,
   CreateInstallmentInput,
   FindTransactionsCondition,
   TransactionWithInstallment,
@@ -19,6 +29,9 @@ export interface UpdateTransactionResult {
   transaction_type: string;
   amount: number;
   transaction_date: string;
+  /** 나눠 등록 여부(#461) */
+  category_split_yn: boolean;
+  split_display_name: string | null;
   updated_at: string;
 }
 
@@ -42,6 +55,13 @@ interface UpdateTransactionCommand {
   nextMonthCashYn?: boolean;
   fixedExpenseYn?: boolean;
   timezone?: string;
+  /**
+   * 나눠 등록 항목(#461) 요청 원본. 배열이면 항목 전체 교체, null이면 나눔 해제(categoryId 필요),
+   * undefined이면 기존 항목을 유지한다. 형식 검증은 서비스가 TX_011로 처리한다.
+   */
+  allocations?: unknown[] | null;
+  /** 나눈 결제 표시 이름(#461) 요청 원본. allocations 배열과 함께일 때만 반영하고, 그 외에는 무시한다. */
+  splitDisplayName?: unknown;
 }
 
 interface GetTransactionsCommand {
@@ -66,7 +86,8 @@ interface CreateTransactionCommand {
   userId: bigint;
   walletType: "ACCOUNT" | "CARD";
   walletId: bigint;
-  categoryId: bigint;
+  /** allocations가 없으면 필수. allocations가 있으면 무시하고 대표 카테고리를 쓴다(#461). */
+  categoryId?: bigint;
   transactionType: "INCOME" | "EXPENSE";
   amount: number;
   memo?: string;
@@ -77,6 +98,29 @@ interface CreateTransactionCommand {
   fixedExpenseYn?: boolean;
   syncClientId?: bigint;
   clientTempId?: string;
+  /** 나눠 등록 항목(#461) 요청 원본. 온라인 요청에서만 전달되며 Sync Queue payload에는 없다. */
+  allocations?: unknown[];
+  /** 나눈 결제 표시 이름(#461) 요청 원본. allocations와 함께일 때만 저장한다. */
+  splitDisplayName?: unknown;
+}
+
+interface ReclassifyInstallmentCommand {
+  installmentId: bigint;
+  userId: bigint;
+  /** 배열이면 항목 전체 교체, null이면 나눔 해제 */
+  allocations: unknown[] | null;
+  /** 나눔 해제 시 적용할 단일 카테고리 */
+  categoryId?: number;
+  /** 나눈 할부 표시 이름(#461) 요청 원본. 배열 교체 때만 저장한다. */
+  splitDisplayName?: unknown;
+}
+
+export interface ReclassifyInstallmentResult {
+  installment_id: number;
+  category_split_yn: boolean;
+  split_display_name: string | null;
+  allocations: TransactionAllocationItem[];
+  updated_at: string;
 }
 
 interface BalanceCandidate {
@@ -103,6 +147,13 @@ export interface TransactionItem {
   fixed_expense_yn: boolean;
   /** 카드 고정지출 예약 작업이 자동으로 생성한 거래인지 여부. */
   auto_registered_yn: boolean;
+  /**
+   * 카드 결제 나눠 등록 여부(#461). 할부 회차 거래는 소속 할부의 나눔 여부를 반환한다.
+   * 나눈 결제의 category_id·category_name은 대표 카테고리이다(기존 클라이언트 하위호환).
+   */
+  category_split_yn: boolean;
+  /** 나눈 결제의 표시 이름(#461). 나누지 않은 결제와 표시 이름이 없는 기존 나눔 데이터는 null이다. 할부 회차는 소속 할부의 값이다. */
+  split_display_name: string | null;
   created_at: string;
   updated_at: string;
   installment_id?: number | null;
@@ -130,8 +181,20 @@ export interface InstallmentInfo {
   installment_items: InstallmentItem[];
 }
 
+/** 나눠 등록 항목(#461). 독립 거래가 아니며 거래 상세에서만 노출한다. */
+export interface TransactionAllocationItem {
+  category_id: number;
+  category_name: string;
+  icon_id: number | null;
+  amount: number;
+  item_name: string | null;
+  sort_order: number;
+}
+
 export interface TransactionDetailItem extends TransactionItem {
   installment_info?: InstallmentInfo | null;
+  /** 나눠 등록 항목 목록(sort_order 오름차순). 나누지 않은 결제는 빈 배열이다. 할부 회차 거래는 소속 할부의 항목이다. */
+  allocations: TransactionAllocationItem[];
 }
 
 export interface InstallmentTransactionItem {
@@ -143,6 +206,9 @@ export interface InstallmentTransactionItem {
 
 export interface CreateTransactionResult {
   transaction_id: number;
+  /** 나눠 등록 여부(#461) */
+  category_split_yn: boolean;
+  split_display_name: string | null;
   updated_at: string;
   synced_at: string | null;
   installment_id?: number;
@@ -217,7 +283,8 @@ export class TransactionsService {
       command.transactionDate !== undefined ||
       command.interest !== undefined ||
       command.nextMonthCashYn !== undefined ||
-      command.fixedExpenseYn !== undefined;
+      command.fixedExpenseYn !== undefined ||
+      command.allocations !== undefined;
     if (!hasUpdate) {
       throw new AppException(
         "VALIDATION_001",
@@ -249,7 +316,9 @@ export class TransactionsService {
       throw new AppException("TX_001", "미래 날짜는 등록할 수 없습니다.", HttpStatus.BAD_REQUEST);
     }
 
-    if (command.categoryId !== undefined) {
+    // 나눠 등록 항목(#461)을 교체하는 요청이면 category_id는 무시하고 대표 카테고리를 쓴다.
+    const replacesAllocations = Array.isArray(command.allocations);
+    if (command.categoryId !== undefined && !replacesAllocations) {
       const category = await this.transactionsRepository.findCategory(
         BigInt(command.categoryId),
         command.userId
@@ -262,6 +331,8 @@ export class TransactionsService {
         );
       }
     }
+
+    const split = await this.resolveSplitUpdate(command, existing, effWalletType, effTransactionType);
 
     if (effWalletType === "ACCOUNT") {
       const account = await this.transactionsRepository.findAccount(effWalletId, command.userId);
@@ -355,9 +426,11 @@ export class TransactionsService {
     const updateData: Prisma.TransactionUpdateInput = {
       ...(effWalletType !== existing.walletType ? { walletType: effWalletType } : {}),
       ...(effWalletId !== existing.walletId ? { walletId: effWalletId } : {}),
-      ...(command.categoryId !== undefined
-        ? { category: { connect: { categoryId: BigInt(command.categoryId) } } }
+      ...(split.categoryId !== undefined
+        ? { category: { connect: { categoryId: split.categoryId } } }
         : {}),
+      ...(split.categorySplitYn !== undefined ? { categorySplitYn: split.categorySplitYn } : {}),
+      ...(split.splitDisplayName !== undefined ? { splitDisplayName: split.splitDisplayName } : {}),
       ...(effTransactionType !== existing.transactionType
         ? { transactionType: effTransactionType }
         : {}),
@@ -371,11 +444,18 @@ export class TransactionsService {
 
     let updated;
     try {
-      updated = await this.transactionsRepository.updateWithBalances(
-        command.transactionId,
-        updateData,
-        balanceChanges
-      );
+      updated = split.allocationChange
+        ? await this.transactionsRepository.updateWithBalances(
+            command.transactionId,
+            updateData,
+            balanceChanges,
+            split.allocationChange
+          )
+        : await this.transactionsRepository.updateWithBalances(
+            command.transactionId,
+            updateData,
+            balanceChanges
+          );
     } catch (err) {
       if (err instanceof BalanceViolationError) {
         throw new AppException("ACCOUNT_004", err.message, HttpStatus.BAD_REQUEST);
@@ -390,8 +470,166 @@ export class TransactionsService {
       transaction_type: updated.transactionType,
       amount: updated.amount.toNumber(),
       transaction_date: updated.transactionDate.toISOString().split("T")[0],
+      category_split_yn: updated.categorySplitYn,
+      split_display_name: updated.splitDisplayName,
       updated_at: updated.updatedAt.toISOString()
     };
+  }
+
+  /**
+   * 거래 수정(#461)의 나눠 등록 규칙(거래API.md "나눠 등록 관련 수정 규칙")을 판단해 저장할 값을 정한다.
+   * - allocations 배열: 분할 불가 대상 판별을 통과해야 하며 항목 전체 교체, 대표 카테고리로 category_id 갱신
+   * - allocations null: 나눔 해제. 적용할 category_id 필수(없으면 VALIDATION_001)
+   * - allocations 미전달 + 이미 나눈 일시불: 카드 지출 유지 필수(TX_012), 금액·카테고리 단독 변경 불가(TX_010·TX_012)
+   */
+  private async resolveSplitUpdate(
+    command: UpdateTransactionCommand,
+    existing: TransactionWithInstallment,
+    effWalletType: "ACCOUNT" | "CARD",
+    effTransactionType: "INCOME" | "EXPENSE"
+  ): Promise<{
+    categoryId?: bigint;
+    categorySplitYn?: boolean;
+    /** undefined는 기존 값 유지, null은 삭제(나눔 해제·이름 없음) */
+    splitDisplayName?: string | null;
+    allocationChange?: AllocationChange;
+  }> {
+    const isInstallmentRound = existing.installmentId !== null;
+
+    if (command.allocations === null) {
+      if (isInstallmentRound) {
+        // 할부는 할부 재분류 API로만 나눈다(회차 개별 지정 불가).
+        this.assertSplitTarget(existing, effWalletType, effTransactionType, false, true);
+      }
+      if (command.categoryId === undefined) {
+        throw new AppException(
+          "VALIDATION_001",
+          "나눔을 해제하려면 적용할 카테고리가 필요합니다.",
+          HttpStatus.BAD_REQUEST
+        );
+      }
+      return {
+        categoryId: BigInt(command.categoryId),
+        ...(existing.categorySplitYn
+          ? {
+              categorySplitYn: false,
+              splitDisplayName: null,
+              allocationChange: { userId: command.userId, items: null }
+            }
+          : {})
+      };
+    }
+
+    if (command.allocations !== undefined) {
+      const linked = await this.transactionsRepository.isLinkedToFixedExpenseAutoItem(
+        existing.transactionId
+      );
+      this.assertSplitTarget(existing, effWalletType, effTransactionType, linked, isInstallmentRound);
+
+      const effAmount = command.amount ?? existing.amount.toNumber();
+      const existingCategoryIds = existing.categorySplitYn
+        ? new Set(
+            (
+              await this.transactionsRepository.findTransactionAllocations(
+                existing.transactionId,
+                command.userId
+              )
+            ).map((record) => record.categoryId.toString())
+          )
+        : new Set<string>();
+      const prepared = await this.prepareAllocations(
+        command.allocations,
+        command.userId,
+        effAmount,
+        existingCategoryIds
+      );
+      // 항목 전체 교체와 함께 표시 이름도 교체한다(미전달이면 표시 이름 없음).
+      const splitDisplayName = normalizeSplitDisplayName(command.splitDisplayName);
+      return {
+        categoryId: prepared.representativeCategoryId,
+        categorySplitYn: true,
+        splitDisplayName,
+        allocationChange: { userId: command.userId, items: prepared.items }
+      };
+    }
+
+    if (existing.categorySplitYn) {
+      // 나눈 일시불은 카드 지출로 유지해야 한다. 계좌·수입으로 바꾸려면 allocations:null을 함께 보낸다.
+      this.assertSplitTarget(existing, effWalletType, effTransactionType, false, false);
+      if (command.amount !== undefined && command.amount !== existing.amount.toNumber()) {
+        throw new AppException(
+          "TX_010",
+          "나눈 결제의 금액을 바꾸려면 나눈 항목도 함께 보내야 합니다.",
+          HttpStatus.BAD_REQUEST
+        );
+      }
+      if (command.categoryId !== undefined && BigInt(command.categoryId) !== existing.categoryId) {
+        throw new AppException(
+          "TX_012",
+          "나눈 결제의 카테고리는 나눔을 해제하거나 항목을 교체해서 바꿔야 합니다.",
+          HttpStatus.BAD_REQUEST
+        );
+      }
+    }
+
+    return {
+      ...(command.categoryId !== undefined ? { categoryId: BigInt(command.categoryId) } : {})
+    };
+  }
+
+  // 분할 불가 대상 판별(split-eligibility.policy)을 한 곳에서 호출한다. 판별 조건을 이 서비스에 복사하지 않는다.
+  private assertSplitTarget(
+    existing: TransactionWithInstallment,
+    walletType: "ACCOUNT" | "CARD",
+    transactionType: "INCOME" | "EXPENSE",
+    linkedToFixedExpenseAutoItem: boolean,
+    isInstallmentRound: boolean
+  ): void {
+    assertSplitEligible({
+      walletType,
+      transactionType,
+      transferGroupId: existing.transferGroupId,
+      isInstallmentRound,
+      autoRegisteredYn: existing.autoRegisteredYn,
+      linkedToFixedExpenseAutoItem
+    });
+  }
+
+  /**
+   * 나눠 등록 항목 요청(#461)을 검증한다. 항목 값(TX_011) → 카테고리 존재(CATEGORY_002)·표시 여부(TX_011) →
+   * 합계(TX_010) 순서이다. existingCategoryIds는 이미 저장된 항목이 쓰는 카테고리이며, 숨김 처리되었어도
+   * 계속 쓸 수 있다(새로 선택하는 것만 막는다).
+   */
+  private async prepareAllocations(
+    raw: unknown,
+    userId: bigint,
+    total: number,
+    existingCategoryIds: Set<string> = new Set()
+  ): Promise<{ items: AllocationInput[]; representativeCategoryId: bigint }> {
+    const items = normalizeAllocations(raw);
+    const categoryIds = Array.from(new Set(items.map((item) => item.categoryId.toString()))).map(
+      (id) => BigInt(id)
+    );
+    const categories = await this.transactionsRepository.findAllocationCategories(
+      categoryIds,
+      userId
+    );
+    const categoryMap = new Map(categories.map((c) => [c.categoryId.toString(), c]));
+    for (const categoryId of categoryIds) {
+      const category = categoryMap.get(categoryId.toString());
+      if (!category) {
+        throw new AppException("CATEGORY_002", "카테고리를 찾을 수 없습니다.", HttpStatus.NOT_FOUND);
+      }
+      if (!category.show && !existingCategoryIds.has(categoryId.toString())) {
+        throw new AppException(
+          "TX_011",
+          "숨김 처리된 카테고리는 새로 선택할 수 없습니다.",
+          HttpStatus.BAD_REQUEST
+        );
+      }
+    }
+    assertAllocationSum(items, total);
+    return { items, representativeCategoryId: pickRepresentativeCategoryId(items) };
   }
 
   async deleteTransaction(transactionId: bigint, userId: bigint): Promise<DeleteTransactionResult> {
@@ -534,7 +772,10 @@ export class TransactionsService {
     }
 
     const [item] = await this.attachWalletNames([transaction]);
-    const detail: TransactionDetailItem = { ...item };
+    const detail: TransactionDetailItem = {
+      ...item,
+      allocations: await this.getAllocations(transaction, userId, item.category_split_yn)
+    };
 
     if (transaction.installmentId && transaction.cardInstallment) {
       const installmentTxs = await this.transactionsRepository.findInstallmentTransactions(
@@ -571,6 +812,134 @@ export class TransactionsService {
     }
 
     return detail;
+  }
+
+  // 나눠 등록 항목(#461)을 상세 응답 형식으로 만든다. 나누지 않은 결제는 항목 조회 없이 빈 배열을 반환한다.
+  private async getAllocations(
+    transaction: TransactionWithInstallment,
+    userId: bigint,
+    categorySplit: boolean
+  ): Promise<TransactionAllocationItem[]> {
+    if (!categorySplit) {
+      return [];
+    }
+    const records = transaction.installmentId
+      ? await this.transactionsRepository.findInstallmentAllocations(
+          transaction.installmentId,
+          userId
+        )
+      : await this.transactionsRepository.findTransactionAllocations(
+          transaction.transactionId,
+          userId
+        );
+    return this.toAllocationItems(records);
+  }
+
+  private toAllocationItems(records: AllocationRecord[]): TransactionAllocationItem[] {
+    return records.map((record) => ({
+      category_id: Number(record.categoryId),
+      category_name: record.categoryName,
+      icon_id: Number(record.iconId),
+      amount: record.amount.toNumber(),
+      item_name: record.itemName,
+      sort_order: record.sortOrder
+    }));
+  }
+
+  /**
+   * 할부 재분류(#461). 진행 중·완료 할부의 전체 결제(최초 원금)를 카테고리별 항목으로 나누거나 교체·해제한다.
+   * 회차 거래의 날짜·금액·이자와 최초 원금·개월 수는 바꾸지 않는다. 같은 요청을 반복해도 결과가 같다(멱등).
+   */
+  async reclassifyInstallment(
+    command: ReclassifyInstallmentCommand
+  ): Promise<ReclassifyInstallmentResult> {
+    const installment = await this.transactionsRepository.findInstallmentById(
+      command.installmentId
+    );
+    if (!installment) {
+      throw new AppException("TX_005", "할부 내역을 찾을 수 없습니다.", HttpStatus.NOT_FOUND);
+    }
+    if (installment.userId !== command.userId) {
+      throw new AppException("AUTH_009", "접근 권한이 없습니다.", HttpStatus.FORBIDDEN);
+    }
+
+    if (command.allocations === null) {
+      if (command.categoryId === undefined) {
+        throw new AppException(
+          "VALIDATION_001",
+          "나눔을 해제하려면 적용할 카테고리가 필요합니다.",
+          HttpStatus.BAD_REQUEST
+        );
+      }
+      const category = await this.transactionsRepository.findCategory(
+        BigInt(command.categoryId),
+        command.userId
+      );
+      if (!category) {
+        throw new AppException(
+          "CATEGORY_002",
+          "카테고리를 찾을 수 없습니다.",
+          HttpStatus.NOT_FOUND
+        );
+      }
+      const released = await this.transactionsRepository.replaceInstallmentAllocations(
+        command.installmentId,
+        command.userId,
+        BigInt(command.categoryId),
+        null
+      );
+      return {
+        installment_id: Number(released.installmentId),
+        category_split_yn: false,
+        split_display_name: null,
+        allocations: [],
+        updated_at: released.updatedAt.toISOString()
+      };
+    }
+
+    // 할부 재분류는 카드 지출의 전체 결제를 대상으로 한다. 회차 개별 지정이 아니므로 isInstallmentRound=false이다.
+    assertSplitEligible({
+      walletType: "CARD",
+      transactionType: "EXPENSE",
+      transferGroupId: null,
+      isInstallmentRound: false,
+      autoRegisteredYn: false,
+      linkedToFixedExpenseAutoItem: false
+    });
+    const existingCategoryIds = new Set(
+      (
+        await this.transactionsRepository.findInstallmentAllocations(
+          command.installmentId,
+          command.userId
+        )
+      ).map((record) => record.categoryId.toString())
+    );
+    const prepared = await this.prepareAllocations(
+      command.allocations,
+      command.userId,
+      installment.originalAmount.toNumber(),
+      existingCategoryIds
+    );
+    // 표시 이름 검증(60자)은 항목 교체 전에 처리해 값 오류 때 아무것도 저장하지 않는다.
+    const splitDisplayName = normalizeSplitDisplayName(command.splitDisplayName);
+    const updated = await this.transactionsRepository.replaceInstallmentAllocations(
+      command.installmentId,
+      command.userId,
+      prepared.representativeCategoryId,
+      prepared.items,
+      splitDisplayName
+    );
+    const records = await this.transactionsRepository.findInstallmentAllocations(
+      command.installmentId,
+      command.userId
+    );
+    return {
+      installment_id: Number(updated.installmentId),
+      category_split_yn: true,
+      split_display_name: updated.splitDisplayName,
+      allocations: this.toAllocationItems(records),
+      updated_at: updated.updatedAt.toISOString()
+    };
   }
 
   async getRecentTransactions(
@@ -644,6 +1013,13 @@ export class TransactionsService {
       next_month_cash_yn: t.nextMonthCashYn,
       fixed_expense_yn: t.fixedExpenseYn,
       auto_registered_yn: t.autoRegisteredYn,
+      // 할부 회차 거래는 소속 할부의 나눔 여부를 따른다(#461). 회차 거래 자체의 플래그는 항상 false이다.
+      category_split_yn: t.installmentId
+        ? (t.cardInstallment?.categorySplitYn ?? false)
+        : t.categorySplitYn,
+      split_display_name: t.installmentId
+        ? (t.cardInstallment?.splitDisplayName ?? null)
+        : t.splitDisplayName,
       created_at: t.createdAt.toISOString(),
       updated_at: t.updatedAt.toISOString(),
       ...(t.installmentId ? { installment_id: Number(t.installmentId) } : {}),
@@ -668,13 +1044,46 @@ export class TransactionsService {
       throw new AppException("TX_001", "미래 날짜는 등록할 수 없습니다.", HttpStatus.BAD_REQUEST);
     }
 
-    const category = await this.transactionsRepository.findCategory(
-      command.categoryId,
-      command.userId
-    );
-    if (!category) {
-      throw new AppException("CATEGORY_002", "카테고리를 찾을 수 없습니다.", HttpStatus.NOT_FOUND);
+    // 나눠 등록(#461): 분할 불가 대상 판별과 항목 검증을 거치고, 상위 category_id는 대표 카테고리로 저장한다.
+    let categoryId = command.categoryId;
+    let allocationItems: AllocationInput[] | undefined;
+    // 표시 이름은 allocations와 함께일 때만 저장한다(없이 보내면 무시). 값 검증(60자)은 쓰기 전에 TX_011로 처리한다.
+    let splitDisplayName: string | null = null;
+    if (command.allocations !== undefined) {
+      assertSplitEligible({
+        walletType: command.walletType,
+        transactionType: command.transactionType,
+        transferGroupId: null,
+        isInstallmentRound: false,
+        autoRegisteredYn: false,
+        linkedToFixedExpenseAutoItem: false
+      });
+      const prepared = await this.prepareAllocations(
+        command.allocations,
+        command.userId,
+        command.amount
+      );
+      allocationItems = prepared.items;
+      categoryId = prepared.representativeCategoryId;
+      splitDisplayName = normalizeSplitDisplayName(command.splitDisplayName);
+    } else {
+      if (categoryId === undefined) {
+        throw new AppException(
+          "VALIDATION_001",
+          "카테고리를 선택해주세요.",
+          HttpStatus.BAD_REQUEST
+        );
+      }
+      const category = await this.transactionsRepository.findCategory(categoryId, command.userId);
+      if (!category) {
+        throw new AppException(
+          "CATEGORY_002",
+          "카테고리를 찾을 수 없습니다.",
+          HttpStatus.NOT_FOUND
+        );
+      }
     }
+    const resolvedCategoryId = categoryId as bigint;
 
     const transactionDate = new Date(command.transactionDate);
     const now = new Date();
@@ -705,7 +1114,7 @@ export class TransactionsService {
         transaction = await this.transactionsRepository.createWithAccountBalanceUpdate(
           {
             userId: command.userId,
-            categoryId: command.categoryId,
+            categoryId: resolvedCategoryId,
             walletId: command.walletId,
             transactionType: command.transactionType,
             walletType: command.walletType,
@@ -731,6 +1140,8 @@ export class TransactionsService {
 
       return {
         transaction_id: Number(transaction.transactionId),
+        category_split_yn: false,
+        split_display_name: null,
         updated_at: transaction.updatedAt.toISOString(),
         synced_at: transaction.syncedAt?.toISOString() ?? null
       };
@@ -745,13 +1156,14 @@ export class TransactionsService {
       const installmentInput: CreateInstallmentInput = {
         userId: command.userId,
         cardId: command.walletId,
-        categoryId: command.categoryId,
+        categoryId: resolvedCategoryId,
         originalAmount: command.amount,
         installmentMonths: command.installmentMonths,
         purchaseDate: transactionDate,
         memo: command.memo,
         syncClientId: command.syncClientId ?? null,
-        clientTempId: command.clientTempId ?? null
+        clientTempId: command.clientTempId ?? null,
+        ...(allocationItems ? { allocations: allocationItems, splitDisplayName } : {})
       };
 
       const { installment, transactions } =
@@ -762,6 +1174,8 @@ export class TransactionsService {
 
       return {
         transaction_id: Number(transactions[0].transactionId),
+        category_split_yn: installment.categorySplitYn,
+        split_display_name: installment.splitDisplayName,
         updated_at: transactions[0].updatedAt.toISOString(),
         synced_at: transactions[0].syncedAt?.toISOString() ?? null,
         installment_id: Number(installment.installmentId),
@@ -776,7 +1190,7 @@ export class TransactionsService {
 
     const transaction = await this.transactionsRepository.create({
       userId: command.userId,
-      categoryId: command.categoryId,
+      categoryId: resolvedCategoryId,
       walletId: command.walletId,
       transactionType: command.transactionType,
       walletType: command.walletType,
@@ -788,11 +1202,14 @@ export class TransactionsService {
         isFixedExpenseEligible(command.walletType, command.transactionType, false),
       syncedAt: now,
       syncClientId: command.syncClientId ?? null,
-      clientTempId: command.clientTempId ?? null
+      clientTempId: command.clientTempId ?? null,
+      ...(allocationItems ? { allocations: allocationItems, splitDisplayName } : {})
     });
 
     return {
       transaction_id: Number(transaction.transactionId),
+      category_split_yn: transaction.categorySplitYn,
+      split_display_name: transaction.splitDisplayName,
       updated_at: transaction.updatedAt.toISOString(),
       synced_at: transaction.syncedAt?.toISOString() ?? null
     };
@@ -827,6 +1244,11 @@ export class TransactionsService {
       throw new AppException("TX_004", "존재하지 않는 카드입니다.", HttpStatus.NOT_FOUND);
     }
 
+    // 나눠 등록한 일시불(#461)은 항목을 할부 항목으로 복사해 배분을 보존한다. 항목 합계는 원거래 금액과 같다.
+    const existingAllocations = existing.categorySplitYn
+      ? await this.transactionsRepository.findTransactionAllocations(transactionId, userId)
+      : [];
+
     const now = new Date();
     const installmentInput: CreateInstallmentInput = {
       userId,
@@ -835,16 +1257,29 @@ export class TransactionsService {
       originalAmount: existing.amount.toNumber(),
       installmentMonths,
       purchaseDate: existing.transactionDate,
-      memo: existing.memo ?? undefined
+      memo: existing.memo ?? undefined,
+      ...(existingAllocations.length > 0
+        ? {
+            allocations: existingAllocations.map((record) => ({
+              categoryId: record.categoryId,
+              amount: record.amount.toNumber(),
+              itemName: record.itemName
+            })),
+            // 표시 이름도 함께 옮긴다.
+            splitDisplayName: existing.splitDisplayName
+          }
+        : {}),
+      // 원거래 삭제와 할부 생성·항목 복사를 한 트랜잭션으로 처리한다(원자성).
+      replaceTransactionId: transactionId
     };
 
     const { installment, transactions } =
       await this.transactionsRepository.createInstallmentWithTransactions(installmentInput, now);
 
-    await this.transactionsRepository.softDeleteWithBalance(transactionId);
-
     return {
       transaction_id: Number(transactions[0].transactionId),
+      category_split_yn: installment.categorySplitYn,
+      split_display_name: installment.splitDisplayName,
       updated_at: transactions[0].updatedAt.toISOString(),
       synced_at: transactions[0].syncedAt?.toISOString() ?? null,
       installment_id: Number(installment.installmentId),
