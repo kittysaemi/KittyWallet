@@ -1,3 +1,10 @@
+# [1.57.0](https://github.com/kittysaemi/KittyWallet/compare/v1.56.1...v1.57.0) (2026-12-06)
+
+
+### Features
+
+* **transactions:** 카드 결제 나눠 등록(일시불·할부) ([#461](https://github.com/kittysaemi/KittyWallet/issues/461)) ([ab593cb](https://github.com/kittysaemi/KittyWallet/commit/ab593cbff02f529636fc73a6e521d02bb2fe1442))
+
 ## [1.56.1](https://github.com/kittysaemi/KittyWallet/compare/v1.56.0...v1.56.1) (2026-12-01)
 
 
