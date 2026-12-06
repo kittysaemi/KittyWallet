@@ -4,6 +4,7 @@ import { ChevronDown, Circle, Search, X } from "lucide-react";
 import { useNavigate, useNavigationType, useSearchParams } from "react-router-dom";
 import { transactionApi } from "../../entities/transaction/api/transactionApi";
 import type { TransactionItem, TransactionListParams } from "../../entities/transaction/model/transaction.types";
+import { categoryDisplayName } from "../../entities/transaction/lib/splitAllocations";
 import { accountApi } from "../../entities/account/api/accountApi";
 import { cardApi } from "../../entities/card/api/cardApi";
 import { categoryApi } from "../../entities/category/api/categoryApi";
@@ -137,7 +138,7 @@ const TransactionRow: React.FC<TransactionRowProps> = ({ item, iconMap, category
       </div>
       <div className="min-w-0 flex-1">
         <p className="flex min-w-0 items-center gap-1 text-sm font-medium text-[var(--color-text-primary)]">
-          <span className="truncate">{item.category_name}</span>
+          <span className="truncate">{categoryDisplayName(item)}</span>
           {(item.memo || isAutoRegisteredExpense) && (
             <>
               <span className="shrink-0 text-[var(--color-text-caption)]">·</span>

@@ -32,6 +32,7 @@ function makeTx(overrides: Record<string, unknown> = {}) {
     nextMonthCashYn: false,
     fixedExpenseYn: false,
     autoRegisteredYn: false,
+    categorySplitYn: false,
     deletedYn: false,
     syncedAt: new Date("2026-06-20T03:00:00Z"),
     createdAt: new Date("2026-06-20T03:00:00Z"),
@@ -53,6 +54,7 @@ function makeInstallment(overrides: Record<string, unknown> = {}) {
     installmentMonths: 3,
     purchaseDate: new Date("2026-06-20"),
     memo: null,
+    categorySplitYn: false,
     deletedYn: false,
     createdAt: new Date("2026-06-20T03:00:00Z"),
     updatedAt: new Date("2026-06-20T03:00:00Z"),
@@ -71,6 +73,8 @@ const mockRepo = {
   createWithAccountBalanceUpdate: jest.fn(),
   createInstallmentWithTransactions: jest.fn(),
   findInstallmentTransactions: jest.fn(),
+  findTransactionAllocations: jest.fn(),
+  findInstallmentAllocations: jest.fn(),
   findMany: jest.fn(),
   count: jest.fn(),
   findRecent: jest.fn(),
@@ -705,4 +709,108 @@ describe("TransactionsService.getTransactions - 미래 날짜 거래 제외 (#44
       expect((mockRepo.findMany as jest.Mock).mock.calls[0][0].visibleUntil).toEqual(visibleUntil);
     }
   );
+});
+
+describe("TransactionsService - 나눠 등록 항목 조회 (#461)", () => {
+  let service: TransactionsService;
+  const record = (categoryId: bigint, name: string, amount: number, sortOrder: number, itemName: string | null = null) => ({
+    categoryId,
+    categoryName: name,
+    iconId: categoryId + 100n,
+    amount: makeDecimal(amount),
+    itemName,
+    sortOrder
+  });
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    service = new TransactionsService(mockRepo);
+    (mockRepo.findCardsByIds as jest.Mock).mockResolvedValue([
+      { cardId: 1n, cardName: "KB카드", deletedYn: false, useYn: true }
+    ]);
+    (mockRepo.findAccountsByIds as jest.Mock).mockResolvedValue([]);
+  });
+
+  it("나누지 않은 거래는 category_split_yn=false와 빈 allocations를 반환하고 항목을 조회하지 않는다", async () => {
+    (mockRepo.findById as jest.Mock).mockResolvedValue(makeTx());
+
+    const result = await service.getTransaction(1n, 1n);
+
+    expect(result.category_split_yn).toBe(false);
+    expect(result.allocations).toEqual([]);
+    expect(mockRepo.findTransactionAllocations).not.toHaveBeenCalled();
+    expect(mockRepo.findInstallmentAllocations).not.toHaveBeenCalled();
+  });
+
+  it("나눈 일시불 상세는 결제 총액과 항목 목록(순서·품목명 포함)을 함께 반환한다", async () => {
+    (mockRepo.findById as jest.Mock).mockResolvedValue(
+      makeTx({ transactionId: 5n, amount: makeDecimal(60000), categorySplitYn: true })
+    );
+    (mockRepo.findTransactionAllocations as jest.Mock).mockResolvedValue([
+      record(1n, "식비", 32000, 1, "식재료"),
+      record(2n, "생활비", 18000, 2),
+      record(3n, "뷰티", 10000, 3, "화장품")
+    ]);
+
+    const result = await service.getTransaction(5n, 1n);
+
+    expect(mockRepo.findTransactionAllocations).toHaveBeenCalledWith(5n, 1n);
+    expect(result.amount).toBe(60000);
+    expect(result.category_split_yn).toBe(true);
+    expect(result.allocations).toEqual([
+      { category_id: 1, category_name: "식비", icon_id: 101, amount: 32000, item_name: "식재료", sort_order: 1 },
+      { category_id: 2, category_name: "생활비", icon_id: 102, amount: 18000, item_name: null, sort_order: 2 },
+      { category_id: 3, category_name: "뷰티", icon_id: 103, amount: 10000, item_name: "화장품", sort_order: 3 }
+    ]);
+    expect(result.allocations.reduce((sum, a) => sum + a.amount, 0)).toBe(result.amount);
+  });
+
+  it("나눈 할부의 회차 거래 상세는 소속 할부의 나눔 여부와 항목을 반환하고 회차 금액은 그대로이다", async () => {
+    const installment = makeInstallment({ categorySplitYn: true, originalAmount: makeDecimal(900000) });
+    (mockRepo.findById as jest.Mock).mockResolvedValue(
+      makeTx({
+        transactionId: 101n,
+        amount: makeDecimal(300000),
+        installmentId: 10n,
+        installmentSeq: 1,
+        installmentTotalCount: 3,
+        cardInstallment: installment
+      })
+    );
+    (mockRepo.findInstallmentTransactions as jest.Mock).mockResolvedValue([
+      { transactionId: 101n, installmentSeq: 1, amount: makeDecimal(300000), interest: 0, transactionDate: new Date("2026-06-20") }
+    ]);
+    (mockRepo.findInstallmentAllocations as jest.Mock).mockResolvedValue([
+      record(4n, "전자제품", 600000, 1),
+      record(2n, "생활비", 300000, 2)
+    ]);
+
+    const result = await service.getTransaction(101n, 1n);
+
+    expect(mockRepo.findInstallmentAllocations).toHaveBeenCalledWith(10n, 1n);
+    expect(mockRepo.findTransactionAllocations).not.toHaveBeenCalled();
+    expect(result.category_split_yn).toBe(true);
+    expect(result.amount).toBe(300000);
+    expect(result.installment_info!.original_amount).toBe(900000);
+    expect(result.allocations.map((a) => a.amount)).toEqual([600000, 300000]);
+  });
+
+  it("목록 항목은 category_split_yn만 포함하고 allocations는 포함하지 않는다", async () => {
+    const splitInstallment = makeInstallment({ categorySplitYn: true });
+    (mockRepo.findMany as jest.Mock).mockResolvedValue([
+      makeTx({ transactionId: 1n, categorySplitYn: true }),
+      makeTx({ transactionId: 2n }),
+      makeTx({ transactionId: 3n, installmentId: 10n, installmentSeq: 1, cardInstallment: splitInstallment })
+    ]);
+    (mockRepo.count as jest.Mock).mockResolvedValue(3);
+    (mockRepo.getUserTimezoneSetting as jest.Mock).mockResolvedValue(null);
+
+    const result = await service.getTransactions({ userId: 1n, page: 1, limit: 20, sort: "transaction_date_desc" });
+
+    expect(result.items.map((i) => i.category_split_yn)).toEqual([true, false, true]);
+    expect(result.items[0]).not.toHaveProperty("allocations");
+    expect(mockRepo.findTransactionAllocations).not.toHaveBeenCalled();
+    // 나눈 결제도 목록에서는 결제 1건 1행이다.
+    expect(result.total_count).toBe(3);
+  });
 });

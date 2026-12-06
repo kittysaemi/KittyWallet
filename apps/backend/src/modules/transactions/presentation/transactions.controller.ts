@@ -4,6 +4,7 @@ import { TransactionsService } from "../application/transactions.service";
 import { CreateTransactionRequestDto } from "./dto/request/create-transaction-request.dto";
 import { UpdateTransactionRequestDto } from "./dto/request/update-transaction-request.dto";
 import { ConvertToInstallmentRequestDto } from "./dto/request/convert-to-installment-request.dto";
+import { ReclassifyInstallmentRequestDto } from "./dto/request/reclassify-installment-request.dto";
 import { TransactionListQueryDto } from "./dto/request/transaction-list-query.dto";
 import { TransactionRecentQueryDto } from "./dto/request/transaction-recent-query.dto";
 
@@ -71,6 +72,22 @@ export class TransactionsController {
     return this.transactionsService.getRecentTransactions(BigInt(user.sub), limit);
   }
 
+  // 할부 재분류(#461): 진행 중·완료 할부의 전체 결제를 카테고리별 항목으로 나눈다(전체 교체, 멱등).
+  @Put("installments/:installmentId/allocations")
+  reclassifyInstallment(
+    @CurrentUser() user: JwtPayload,
+    @Param("installmentId") installmentId: string,
+    @Body() dto: ReclassifyInstallmentRequestDto
+  ) {
+    return this.transactionsService.reclassifyInstallment({
+      installmentId: BigInt(installmentId),
+      userId: BigInt(user.sub),
+      allocations: dto.allocations,
+      categoryId: dto.category_id,
+      splitDisplayName: dto.split_display_name
+    });
+  }
+
   @Get(":id")
   getTransaction(@CurrentUser() user: JwtPayload, @Param("id") id: string) {
     return this.transactionsService.getTransaction(BigInt(id), BigInt(user.sub));
@@ -95,7 +112,9 @@ export class TransactionsController {
       interest: dto.interest,
       nextMonthCashYn: dto.next_month_cash_yn,
       fixedExpenseYn: dto.fixed_expense_yn,
-      timezone: dto.timezone
+      timezone: dto.timezone,
+      allocations: dto.allocations,
+      splitDisplayName: dto.split_display_name
     });
   }
 
@@ -125,7 +144,7 @@ export class TransactionsController {
       userId: BigInt(user.sub),
       walletType: dto.wallet_type,
       walletId: BigInt(dto.wallet_id),
-      categoryId: BigInt(dto.category_id),
+      categoryId: dto.category_id !== undefined ? BigInt(dto.category_id) : undefined,
       transactionType: dto.transaction_type,
       amount: dto.amount,
       memo: dto.memo,
@@ -133,7 +152,9 @@ export class TransactionsController {
       timezone: dto.timezone,
       installmentMonths: dto.installment?.installment_months,
       nextMonthCashYn: dto.next_month_cash_yn,
-      fixedExpenseYn: dto.fixed_expense_yn
+      fixedExpenseYn: dto.fixed_expense_yn,
+      allocations: dto.allocations,
+      splitDisplayName: dto.split_display_name
     });
   }
 }

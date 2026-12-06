@@ -53,6 +53,24 @@ describe("TransactionReadOnlyRow", () => {
     expect(screen.getByText(/6월 1일/)).toBeInTheDocument();
   });
 
+  it("나눈 거래는 저장된 표시 이름을 \"외 N\" 없이 그대로 보여준다 (#461)", () => {
+    renderRow({ tx: makeTx({ category_split_yn: true, split_display_name: "마트 장보기" }) });
+    expect(screen.getByText("마트 장보기")).toBeInTheDocument();
+    expect(screen.queryByText("식비")).not.toBeInTheDocument();
+    expect(screen.queryByText(/외 \d/)).not.toBeInTheDocument();
+  });
+
+  it("표시 이름이 없는 기존 나눔 데이터는 대표 카테고리명만 보여준다 (#461)", () => {
+    renderRow({ tx: makeTx({ category_split_yn: true, split_display_name: null }) });
+    expect(screen.getByText("식비")).toBeInTheDocument();
+    expect(screen.queryByText(/외 \d/)).not.toBeInTheDocument();
+  });
+
+  it("나누지 않은 거래는 표시 이름이 있어도 카테고리명을 보여준다 (#461)", () => {
+    renderRow({ tx: makeTx({ category_split_yn: false, split_display_name: "무시" }) });
+    expect(screen.getByText("식비")).toBeInTheDocument();
+  });
+
   it("shows expense amount in red with minus sign", () => {
     renderRow();
     expect(screen.getByText("-12,000원")).toBeInTheDocument();

@@ -1,4 +1,5 @@
 import {
+  IsArray,
   IsBoolean,
   IsDateString,
   IsIn,
@@ -7,6 +8,7 @@ import {
   IsString,
   MaxLength,
   Min,
+  ValidateIf,
   ValidateNested
 } from "class-validator";
 import { Type } from "class-transformer";
@@ -26,9 +28,11 @@ export class CreateTransactionRequestDto {
   @Min(1)
   wallet_id!: number;
 
+  // 나눠 등록(allocations, #461)을 보내면 category_id는 선택이며 무시한다(서버가 대표 카테고리를 정한다).
+  @ValidateIf((o: CreateTransactionRequestDto) => o.allocations === undefined)
   @IsInt()
   @Min(1)
-  category_id!: number;
+  category_id?: number;
 
   @IsIn(["INCOME", "EXPENSE"])
   transaction_type!: "INCOME" | "EXPENSE";
@@ -61,4 +65,13 @@ export class CreateTransactionRequestDto {
   @IsOptional()
   @IsBoolean()
   fixed_expense_yn?: boolean;
+
+  // 나눠 등록 항목(#461, 온라인 전용). 항목 값(금액·품목명 60자·카테고리)은 서비스가 TX_011로 검증한다.
+  @IsOptional()
+  @IsArray()
+  allocations?: unknown[];
+
+  // 나눈 결제 표시 이름(#461). allocations와 함께 전달하며 값 검증(60자)은 서비스가 TX_011로 처리한다.
+  @IsOptional()
+  split_display_name?: unknown;
 }

@@ -42,6 +42,10 @@ export interface RecentTransactionData {
   memo: string | null;
   transaction_date: string;
   auto_registered_yn: boolean;
+  /** 나눠 등록 여부(#461). 할부 회차 거래는 소속 할부의 나눔 여부이다. */
+  category_split_yn: boolean;
+  /** 나눈 결제의 표시 이름(#461). 없으면 null이며 화면은 대표 카테고리명(category_name)을 표시한다. */
+  split_display_name: string | null;
   created_at: string;
   updated_at: string;
   installment_seq: number | null;
@@ -242,6 +246,12 @@ export class DashboardRepository {
       memo: t.memo,
       transaction_date: t.transactionDate.toISOString().split("T")[0],
       auto_registered_yn: t.autoRegisteredYn,
+      category_split_yn: t.installmentId
+        ? (t.cardInstallment?.categorySplitYn ?? false)
+        : t.categorySplitYn,
+      split_display_name: t.installmentId
+        ? (t.cardInstallment?.splitDisplayName ?? null)
+        : t.splitDisplayName,
       created_at: t.createdAt.toISOString(),
       updated_at: t.updatedAt.toISOString(),
       installment_seq: t.installmentSeq ?? null,

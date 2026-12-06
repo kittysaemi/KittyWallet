@@ -181,6 +181,44 @@ describe("TransactionsPage error cases", () => {
     expect(screen.getByLabelText("자동 등록")).toHaveTextContent("✔️");
   });
 
+  it("나눈 거래는 목록에서 표시 이름을 그대로 보여주고, 이름이 없는 기존 데이터는 대표 카테고리명을 보여준다 (#461)", async () => {
+    const base = {
+      wallet_type: "CARD",
+      wallet_id: 1,
+      wallet_name: "삼성카드",
+      wallet_deleted: false,
+      category_id: 1,
+      category_name: "식비",
+      transaction_type: "EXPENSE",
+      amount: 60000,
+      memo: null,
+      category_split_yn: true,
+      created_at: "2026-06-02T00:00:00Z",
+      updated_at: "2026-06-02T00:00:00Z"
+    };
+    mockedTransactionApi.getTransactions.mockResolvedValueOnce({
+      success: true,
+      data: {
+        items: [
+          { ...base, transaction_id: 1, transaction_date: "2026-06-02", split_display_name: "마트 장보기" },
+          { ...base, transaction_id: 2, transaction_date: "2026-06-01", split_display_name: null }
+        ],
+        total_count: 2,
+        page: 1,
+        limit: 20
+      },
+      error: null
+    } as never);
+    mockedCategoryApi.getCategories.mockResolvedValue(emptyCategories);
+    mockedIconApi.getIcons.mockResolvedValue(emptyIcons);
+
+    render(<TransactionsPage />, { wrapper: createWrapper() });
+
+    expect(await screen.findByText("마트 장보기")).toBeInTheDocument();
+    expect(screen.getByText("식비")).toBeInTheDocument();
+    expect(screen.queryByText(/외 \d/)).not.toBeInTheDocument();
+  });
+
   it("shows offline state and disables query retry while offline", async () => {
     Object.defineProperty(window.navigator, "onLine", {
       configurable: true,

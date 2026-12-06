@@ -234,7 +234,7 @@ export class StatisticsService {
     const { startDate, endDate } = this.parseMonth(month);
     const isIncome = command.transactionType === "INCOME";
     const txType = isIncome ? TransactionType.INCOME : TransactionType.EXPENSE;
-    const groups = await this.statisticsRepository.groupAmountsByCategory({
+    const condition = {
       userId: command.userId,
       visibleUntil,
       startDate,
@@ -242,7 +242,12 @@ export class StatisticsService {
       walletType: this.toWalletType(command.walletType),
       walletId: command.walletId,
       transactionType: txType
-    });
+    };
+    // 지출 Top 5는 카테고리별 지출 통계와 같은 구매일 원금 1회 기준(항목 단위)으로 집계한다(#461).
+    // 수입 Top 5는 기존 수입 거래 기준을 유지한다.
+    const groups = isIncome
+      ? await this.statisticsRepository.groupAmountsByCategory(condition)
+      : await this.statisticsRepository.groupCategoryAmountsByInstallmentOrigin(condition);
 
     const totalAmount = groups.reduce((sum, g) => sum + this.toNumber(g.amount), 0);
     const top5 = groups.slice(0, 5);
@@ -282,7 +287,7 @@ export class StatisticsService {
     const month = command.month ?? getTodayInTimezone().slice(0, 7);
     const { startDate, endDate } = this.parseMonth(month);
     // 달력 히트맵은 할부 회차를 매달 중복 집계하지 않고, 최초 구매일에 원금 기준으로 1회만 집계한다.
-    // (카테고리 통계 #369와 동일한 2-pass 방식)
+    // (카테고리 통계 #369와 동일한 2-pass 방식) 나눠 등록한 결제는 항목 금액을 구매일에 반영한다(#461).
     const dailyGroups = await this.statisticsRepository.groupDailyExpenseAmountsByInstallmentOrigin({
       userId: command.userId,
       visibleUntil,
@@ -321,9 +326,11 @@ export class StatisticsService {
       walletId: command.walletId
     };
 
+    // 지출 Sankey는 카테고리별 지출 통계와 같은 구매일 원금 1회 기준(항목 단위)으로 집계한다(#461).
+    // 지갑 노드(crossGroups)와 카테고리 노드(categoryGroups)가 같은 기준이어야 링크 합이 일치한다.
     const [crossGroups, categoryGroups] = await Promise.all([
       this.statisticsRepository.groupExpensesByWalletAndCategory(condition),
-      this.statisticsRepository.groupAmountsByCategory({
+      this.statisticsRepository.groupCategoryAmountsByInstallmentOrigin({
         ...condition,
         transactionType: TransactionType.EXPENSE
       })

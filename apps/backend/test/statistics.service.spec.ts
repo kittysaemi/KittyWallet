@@ -239,7 +239,7 @@ describe("StatisticsService", () => {
       transactionCount: 1,
       category: { categoryName: `Cat${id}`, iconId: BigInt(id) }
     });
-    statisticsRepository.groupAmountsByCategory.mockResolvedValue([
+    statisticsRepository.groupCategoryAmountsByInstallmentOrigin.mockResolvedValue([
       makeGroup(1, 60000),
       makeGroup(2, 50000),
       makeGroup(3, 40000),
@@ -262,7 +262,7 @@ describe("StatisticsService", () => {
   });
 
   it("returns category-top without 기타 when 5 or fewer categories", async () => {
-    statisticsRepository.groupAmountsByCategory.mockResolvedValue([
+    statisticsRepository.groupCategoryAmountsByInstallmentOrigin.mockResolvedValue([
       { categoryId: BigInt(1), amount: decimal(30000), transactionCount: 1, category: { categoryName: "Cat1", iconId: BigInt(1) } }
     ]);
 
@@ -344,7 +344,7 @@ describe("StatisticsService", () => {
       { walletId: BigInt(20), walletType: "CARD", walletName: "신한카드", categoryId: BigInt(1), amount: decimal(50000), category: { categoryName: "식비", iconId: BigInt(3) } },
       { walletId: BigInt(20), walletType: "CARD", walletName: "신한카드", categoryId: BigInt(2), amount: decimal(30000), category: { categoryName: "교통", iconId: BigInt(5) } }
     ]);
-    statisticsRepository.groupAmountsByCategory.mockResolvedValue([
+    statisticsRepository.groupCategoryAmountsByInstallmentOrigin.mockResolvedValue([
       { categoryId: BigInt(1), amount: decimal(150000), transactionCount: 2, category: { categoryName: "식비", iconId: BigInt(3) } },
       { categoryId: BigInt(2), amount: decimal(30000), transactionCount: 1, category: { categoryName: "교통", iconId: BigInt(5) } }
     ]);
@@ -361,7 +361,7 @@ describe("StatisticsService", () => {
 
   it("returns empty sankey when no expense data", async () => {
     statisticsRepository.groupExpensesByWalletAndCategory.mockResolvedValue([]);
-    statisticsRepository.groupAmountsByCategory.mockResolvedValue([]);
+    statisticsRepository.groupCategoryAmountsByInstallmentOrigin.mockResolvedValue([]);
 
     const result = await service.getSankeyStatistics({ userId: BigInt(1), month: "2026-06" });
 
@@ -383,7 +383,7 @@ describe("StatisticsService", () => {
   });
 
   it("applies wallet_type filter to category top statistics", async () => {
-    statisticsRepository.groupAmountsByCategory.mockResolvedValue([
+    statisticsRepository.groupCategoryAmountsByInstallmentOrigin.mockResolvedValue([
       {
         categoryId: BigInt(1),
         amount: decimal(50000),
@@ -394,9 +394,75 @@ describe("StatisticsService", () => {
 
     await service.getCategoryTopStatistics({ userId: BigInt(1), month: "2026-06", walletType: "ACCOUNT" });
 
-    expect(statisticsRepository.groupAmountsByCategory).toHaveBeenCalledWith(
+    expect(statisticsRepository.groupCategoryAmountsByInstallmentOrigin).toHaveBeenCalledWith(
       expect.objectContaining({ walletType: "ACCOUNT" })
     );
+  });
+
+  // 카드 결제 나눠 등록(#461): Top 5·Sankey(지출)는 카테고리별 지출 통계와 같은 구매일 원금 1회 기준을 쓴다.
+  it("지출 Top 5는 구매일 원금 기준 집계를 사용하고 회차 기준 집계는 호출하지 않는다", async () => {
+    statisticsRepository.groupCategoryAmountsByInstallmentOrigin.mockResolvedValue([
+      { categoryId: BigInt(4), amount: decimal(600000), transactionCount: 1, category: { categoryName: "전자제품", iconId: BigInt(1) } },
+      { categoryId: BigInt(2), amount: decimal(300000), transactionCount: 1, category: { categoryName: "생활비", iconId: BigInt(2) } }
+    ]);
+
+    const result = await service.getCategoryTopStatistics({ userId: BigInt(1), month: "2026-06" });
+
+    expect(statisticsRepository.groupAmountsByCategory).not.toHaveBeenCalled();
+    expect(result).toMatchObject({
+      total_expense: 900000,
+      items: [
+        { rank: 1, category_name: "전자제품", amount: 600000, ratio: 66.67 },
+        { rank: 2, category_name: "생활비", amount: 300000, ratio: 33.33 }
+      ]
+    });
+  });
+
+  it("수입 Top 5는 기존 수입 거래 기준 집계를 유지한다", async () => {
+    statisticsRepository.groupAmountsByCategory.mockResolvedValue([
+      { categoryId: BigInt(1), amount: decimal(300000), transactionCount: 1, category: { categoryName: "급여", iconId: BigInt(1) } }
+    ]);
+
+    const result = await service.getCategoryTopStatistics({
+      userId: BigInt(1),
+      month: "2026-06",
+      transactionType: "INCOME"
+    });
+
+    expect(statisticsRepository.groupCategoryAmountsByInstallmentOrigin).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ total_income: 300000 });
+  });
+
+  it("지출 Sankey의 지갑 노드와 카테고리 노드는 같은 구매일 원금 기준이라 링크 합이 일치한다", async () => {
+    // 신한카드 900,000원 3개월 할부(전자제품 600,000 + 생활비 300,000, 구매일 1회)
+    statisticsRepository.groupExpensesByWalletAndCategory.mockResolvedValue([
+      { walletId: BigInt(20), walletType: "CARD", walletName: "신한카드", categoryId: BigInt(4), amount: decimal(600000), category: { categoryName: "전자제품", iconId: BigInt(1) } },
+      { walletId: BigInt(20), walletType: "CARD", walletName: "신한카드", categoryId: BigInt(2), amount: decimal(300000), category: { categoryName: "생활비", iconId: BigInt(2) } }
+    ]);
+    statisticsRepository.groupCategoryAmountsByInstallmentOrigin.mockResolvedValue([
+      { categoryId: BigInt(4), amount: decimal(600000), transactionCount: 1, category: { categoryName: "전자제품", iconId: BigInt(1) } },
+      { categoryId: BigInt(2), amount: decimal(300000), transactionCount: 1, category: { categoryName: "생활비", iconId: BigInt(2) } }
+    ]);
+
+    const result = await service.getSankeyStatistics({ userId: BigInt(1), month: "2026-06" });
+
+    expect(statisticsRepository.groupAmountsByCategory).not.toHaveBeenCalled();
+    expect(result.total_expense).toBe(900000);
+    expect(result.links).toEqual([
+      { source: "total", target: "w_20", value: 900000 },
+      { source: "w_20", target: "cat_4", value: 600000 },
+      { source: "w_20", target: "cat_2", value: 300000 }
+    ]);
+  });
+
+  it("월간 요약의 top_category는 현행 회차 금액 기준 집계를 유지한다", async () => {
+    statisticsRepository.groupAmountsByTransactionType.mockResolvedValue([]);
+    statisticsRepository.groupAmountsByCategory.mockResolvedValue([]);
+
+    await service.getSummaryStatistics({ userId: BigInt(1), month: "2026-06" });
+
+    expect(statisticsRepository.groupAmountsByCategory).toHaveBeenCalled();
+    expect(statisticsRepository.groupCategoryAmountsByInstallmentOrigin).not.toHaveBeenCalled();
   });
 
   it("groups period statistics by day when groupBy is not specified", async () => {

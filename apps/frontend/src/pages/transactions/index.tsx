@@ -5,6 +5,7 @@ import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { transactionApi } from "../../entities/transaction/api/transactionApi";
 import type { TransactionItem } from "../../entities/transaction/model/transaction.types";
 import { isTransferTransaction } from "../../entities/transaction/lib/isTransfer";
+import { categoryDisplayName } from "../../entities/transaction/lib/splitAllocations";
 import { categoryApi } from "../../entities/category/api/categoryApi";
 import { iconApi } from "../../entities/icon/api/iconApi";
 import type { IconItem } from "../../entities/icon/model/icon.types";
@@ -158,7 +159,7 @@ const TransactionCard: React.FC<TransactionCardProps> = ({ item, iconMap, catego
       </div>
       <div className="min-w-0 flex-1">
         <p className="flex min-w-0 items-center gap-1 text-sm font-medium text-[var(--color-text-primary)]">
-          <span className="truncate">{item.category_name}</span>
+          <span className="truncate">{categoryDisplayName(item)}</span>
           {(item.memo || isAutoRegisteredExpense) && (
             <>
               <span className="shrink-0 text-[var(--color-text-caption)]">·</span>

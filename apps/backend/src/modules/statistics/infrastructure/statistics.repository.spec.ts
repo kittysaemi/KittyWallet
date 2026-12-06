@@ -13,16 +13,23 @@ describe("StatisticsRepository - 미래 날짜 거래 제외 (#443)", () => {
   };
 
   let prisma: {
-    transaction: { groupBy: jest.Mock };
+    transaction: { groupBy: jest.Mock; findMany: jest.Mock };
     cardInstallment: { groupBy: jest.Mock };
+    transactionItem: { findMany: jest.Mock };
+    cardInstallmentItem: { findMany: jest.Mock };
     category: { findMany: jest.Mock };
   };
   let repository: StatisticsRepository;
 
   beforeEach(() => {
     prisma = {
-      transaction: { groupBy: jest.fn().mockResolvedValue([]) },
+      transaction: {
+        groupBy: jest.fn().mockResolvedValue([]),
+        findMany: jest.fn().mockResolvedValue([])
+      },
       cardInstallment: { groupBy: jest.fn().mockResolvedValue([]) },
+      transactionItem: { findMany: jest.fn().mockResolvedValue([]) },
+      cardInstallmentItem: { findMany: jest.fn().mockResolvedValue([]) },
       category: { findMany: jest.fn().mockResolvedValue([]) }
     };
     repository = new StatisticsRepository(prisma as unknown as PrismaService);
@@ -45,6 +52,20 @@ describe("StatisticsRepository - 미래 날짜 거래 제외 (#443)", () => {
       gte: new Date("2026-10-01"),
       lte: new Date("2026-10-31")
     });
+  });
+
+  it("나눠 등록한 일시불 항목 집계(#461)도 오늘까지의 거래만 집계한다", async () => {
+    await repository.groupCategoryAmountsByInstallmentOrigin(condition);
+
+    const itemWhere = prisma.transactionItem.findMany.mock.calls[0][0].where;
+    expect(itemWhere.transaction.OR).toEqual(visibleOr);
+    expect(itemWhere.transaction.transactionDate).toEqual({
+      gte: new Date("2026-10-01"),
+      lte: new Date("2026-10-31")
+    });
+    // 나눈 할부 항목은 할부 집계와 같이 미래 날짜 조건을 적용하지 않는다.
+    const installmentItemWhere = prisma.cardInstallmentItem.findMany.mock.calls[0][0].where;
+    expect(installmentItemWhere.installment).not.toHaveProperty("OR");
   });
 
   it("할부 원금 집계(구매일 기준)는 미래 날짜 조건을 적용하지 않는다", async () => {

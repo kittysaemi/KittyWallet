@@ -37,6 +37,10 @@ export interface DashboardTransaction {
   transaction_date: string;
   /** 카드 고정지출 예약 작업이 자동으로 만든 거래인지 여부. */
   auto_registered_yn?: boolean;
+  /** 나눠 등록 여부(#461). 할부 회차는 소속 할부의 나눔 여부이다. */
+  category_split_yn?: boolean;
+  /** 나눈 결제의 표시 이름(#461). 없으면 null이며 대표 카테고리명(category_name)을 표시한다. */
+  split_display_name?: string | null;
   created_at: string;
   updated_at: string;
   installment_seq?: number | null;
