@@ -51,6 +51,11 @@ export class TransactionListQueryDto {
   @IsIn(["true", "false"])
   exclude_installment?: string;
 
+  // 자동등록 예정 거래(거래일이 오늘 이후)를 목록·건수·페이지에 포함한다(#462). 미전달 시 기존 동작을 유지한다.
+  @IsOptional()
+  @IsIn(["true", "false"])
+  include_scheduled?: string;
+
   @IsOptional()
   @IsIn(["INCOME", "EXPENSE"])
   transaction_type?: string;

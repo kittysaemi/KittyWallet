@@ -31,6 +31,10 @@ vi.mock("../../pwa/cache/cacheInvalidation", () => ({
   invalidateCategoryCaches: vi.fn()
 }));
 
+vi.mock("../../features/transaction-management/TransactionManageTab", () => ({
+  TransactionManageTab: () => <div>거래관리 탭 내용</div>
+}));
+
 const mockNavigate = vi.fn();
 vi.mock("react-router-dom", async () => {
   const actual = await vi.importActual<typeof import("react-router-dom")>("react-router-dom");
@@ -89,7 +93,7 @@ const CLEANUP_CANDIDATES = {
   error: null
 };
 
-const createWrapper = (tab: "accounts" | "cards" | "categories" | "icons" = "accounts") => {
+const createWrapper = (tab: string = "accounts") => {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } }
   });
@@ -261,5 +265,28 @@ describe("ManagePage — 카테고리 정렬 (#353)", () => {
     const labels = Array.from(list.children).map((item) => item.getAttribute("aria-label"));
 
     expect(labels).toEqual(["급여", "식비", "가게 숨기기", "나들이 숨기기", "하늘 숨기기"]);
+  });
+});
+
+describe("ManagePage — 거래관리 탭 (#462)", () => {
+  beforeEach(() => {
+    mockedAccountApi.getAccounts.mockResolvedValue(ACCOUNTS_DATA);
+    mockedCardApi.getCards.mockResolvedValue(CARDS_DATA);
+    mockedCategoryApi.getCategories.mockResolvedValue(EMPTY_CATEGORIES);
+    mockedIconApi.getIcons.mockResolvedValue(EMPTY_ICONS);
+  });
+
+  it("탭 이름이 '거래관리'이고 '자주 쓰는 거래' 탭은 더 이상 없다", async () => {
+    render(<ManagePage />, { wrapper: createWrapper("transactions") });
+
+    expect(await screen.findByText("거래관리 탭 내용")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "거래관리" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "자주 쓰는 거래" })).not.toBeInTheDocument();
+  });
+
+  it("기존 주소 /manage?tab=favorites 는 거래관리 탭으로 이어진다", async () => {
+    render(<ManagePage />, { wrapper: createWrapper("favorites") });
+
+    expect(await screen.findByText("거래관리 탭 내용")).toBeInTheDocument();
   });
 });

@@ -351,3 +351,76 @@ describe("TransactionDetailPage — 계좌이동 표시 (#409)", () => {
     expect(mockedTransactionApi.getTransfer).not.toHaveBeenCalled();
   });
 });
+
+// ─── 자동등록 예정 거래(#462) ─────────────────────────────────
+vi.mock("../../entities/fixed-expense/api/fixedExpenseApi", () => ({
+  fixedExpenseApi: { moveScheduledDate: vi.fn() }
+}));
+
+describe("TransactionDetailPage — 자동등록 예정 거래 날짜 이동 (#462)", () => {
+  const scheduledTx = () =>
+    makeTx({
+      wallet_type: "CARD",
+      wallet_name: "신한카드",
+      transaction_date: "2027-01-20",
+      auto_registered_yn: true,
+      is_scheduled: true,
+      fixed_expense_occurrence_id: 50,
+      fixed_expense_target_month: "2027-01"
+    });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockedCategoryApi.getCategories.mockResolvedValue(EMPTY_CATEGORIES);
+    mockedIconApi.getIcons.mockResolvedValue(EMPTY_ICONS);
+    mockedAccountApi.getAccounts.mockResolvedValue(EMPTY_ACCOUNTS);
+    mockedCardApi.getCards.mockResolvedValue(EMPTY_CARDS);
+  });
+
+  it("예정 표시와 원래 대상 월(예: 2027년 1월분)을 보여 준다", async () => {
+    mockedTransactionApi.getTransaction.mockResolvedValue({ success: true, data: scheduledTx(), error: null });
+    renderDetail();
+
+    expect(await screen.findByText("예정 거래")).toBeInTheDocument();
+    expect(screen.getByText("2027년 1월분")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "날짜 이동" })).toBeEnabled();
+  });
+
+  it("날짜를 골라 옮기면 이동 전용 API를 occurrence ID로 호출한다", async () => {
+    const { fixedExpenseApi } = await import("../../entities/fixed-expense/api/fixedExpenseApi");
+    vi.mocked(fixedExpenseApi.moveScheduledDate).mockResolvedValue({
+      success: true,
+      data: {
+        occurrence_id: 50,
+        transaction_id: 1,
+        transaction_date: "2027-01-23",
+        target_month: "2027-01",
+        is_scheduled: true
+      },
+      error: null
+    });
+    mockedTransactionApi.getTransaction.mockResolvedValue({ success: true, data: scheduledTx(), error: null });
+    renderDetail();
+
+    await userEvent.click(await screen.findByRole("button", { name: "날짜 이동" }));
+    const input = screen.getByLabelText("옮길 날짜");
+    await userEvent.clear(input);
+    await userEvent.type(input, "2027-01-23");
+    await userEvent.click(screen.getByRole("button", { name: "이 날짜로 옮기기" }));
+
+    expect(fixedExpenseApi.moveScheduledDate).toHaveBeenCalledWith(50, "2027-01-23");
+  });
+
+  it("자동등록 항목과 연결되지 않았거나 예정이 아니면 날짜 이동을 제공하지 않는다", async () => {
+    mockedTransactionApi.getTransaction.mockResolvedValue({
+      success: true,
+      data: makeTx({ is_scheduled: false, fixed_expense_occurrence_id: 50 }),
+      error: null
+    });
+    renderDetail();
+
+    await screen.findByText("식비");
+    expect(screen.queryByRole("button", { name: "날짜 이동" })).not.toBeInTheDocument();
+    expect(screen.queryByText("예정 거래")).not.toBeInTheDocument();
+  });
+});

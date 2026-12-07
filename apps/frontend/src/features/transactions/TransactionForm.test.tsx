@@ -1,6 +1,6 @@
 import type { PropsWithChildren } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { TransactionForm } from "./TransactionForm";
@@ -10,7 +10,6 @@ import { categoryApi } from "../../entities/category/api/categoryApi";
 import { iconApi } from "../../entities/icon/api/iconApi";
 import { transactionApi } from "../../entities/transaction/api/transactionApi";
 import { usePwaStore } from "../../pwa/state/pwa.store";
-import { getTodayInTimezone } from "../../shared/utils/date";
 
 vi.mock("../../shared/hooks/useTimezone", () => ({ useTimezone: () => "Asia/Seoul" }));
 
@@ -290,7 +289,7 @@ describe("TransactionForm - n월 현금 동일 사용 (#426)", () => {
   });
 });
 
-describe("TransactionForm - 고정지출 체크박스 (#443)", () => {
+describe("TransactionForm - 고정지출 체크박스 제거 (#462)", () => {
   const mockCategory = { category_id: 1, category_name: "구독", icon_id: 0 };
 
   async function selectWallet(name: string) {
@@ -302,39 +301,14 @@ describe("TransactionForm - 고정지출 체크박스 (#443)", () => {
     usePwaStore.getState().setNetworkStatus("online");
   });
 
-  it("고정지출 자동화 설정과 무관하게 이번 달 카드 일시불 지출에 표시하고, 할부·계좌면 숨긴다", async () => {
+  it("이번 달 카드 일시불 지출에서도 고정지출 체크박스를 표시하지 않는다(관리 화면 자동등록 거래로 이동)", async () => {
     render(<TransactionForm onSuccess={vi.fn()} />, { wrapper: createWrapper() });
     await selectWallet("삼성카드");
-    expect(await screen.findByRole("checkbox", { name: "고정지출" })).not.toBeChecked();
 
-    await userEvent.selectOptions(screen.getByLabelText("할부 개월수"), "3");
-    expect(screen.queryByRole("checkbox", { name: "고정지출" })).not.toBeInTheDocument();
-
-    await userEvent.click(screen.getByRole("button", { name: "삼성카드" }));
-    await userEvent.click(await screen.findByRole("button", { name: "생활통장" }));
     expect(screen.queryByRole("checkbox", { name: "고정지출" })).not.toBeInTheDocument();
   });
 
-  it("지난달 날짜이거나 오프라인이면 표시하지 않는다", async () => {
-    render(<TransactionForm onSuccess={vi.fn()} />, { wrapper: createWrapper() });
-    await selectWallet("삼성카드");
-    expect(await screen.findByRole("checkbox", { name: "고정지출" })).toBeInTheDocument();
-
-    const [y, m] = getTodayInTimezone("Asia/Seoul").split("-").map(Number);
-    const lastMonth = m === 1 ? `${y - 1}-12-15` : `${y}-${String(m - 1).padStart(2, "0")}-15`;
-    fireEvent.change(screen.getByLabelText("날짜"), { target: { value: lastMonth } });
-    expect(screen.queryByRole("checkbox", { name: "고정지출" })).not.toBeInTheDocument();
-
-    fireEvent.change(screen.getByLabelText("날짜"), {
-      target: { value: getTodayInTimezone("Asia/Seoul") }
-    });
-    expect(screen.getByRole("checkbox", { name: "고정지출" })).toBeInTheDocument();
-
-    act(() => usePwaStore.getState().setNetworkStatus("offline"));
-    expect(screen.queryByRole("checkbox", { name: "고정지출" })).not.toBeInTheDocument();
-  });
-
-  it("체크 후 등록하면 fixed_expense_yn=true로 전송한다", async () => {
+  it("카드 일시불 지출을 등록해도 fixed_expense_yn을 보내지 않는다", async () => {
     vi.mocked(categoryApi.getCategories).mockResolvedValue(makeResponse([mockCategory]) as never);
     Object.defineProperty(window.navigator, "onLine", { configurable: true, value: true });
     render(<TransactionForm onSuccess={vi.fn()} />, { wrapper: createWrapper() });
@@ -343,14 +317,11 @@ describe("TransactionForm - 고정지출 체크박스 (#443)", () => {
     await selectWallet("삼성카드");
     await userEvent.click(screen.getByRole("button", { name: "카테고리 선택" }));
     await userEvent.click(await screen.findByRole("button", { name: "구독" }));
-    await userEvent.click(await screen.findByRole("checkbox", { name: "고정지출" }));
     await userEvent.click(screen.getByRole("button", { name: "거래 등록" }));
 
-    expect(vi.mocked(transactionApi.createTransaction).mock.calls[0][0]).toMatchObject({
-      wallet_type: "CARD",
-      amount: 13500,
-      fixed_expense_yn: true
-    });
+    const request = vi.mocked(transactionApi.createTransaction).mock.calls[0][0];
+    expect(request).toMatchObject({ wallet_type: "CARD", amount: 13500 });
+    expect(request).not.toHaveProperty("fixed_expense_yn");
   });
 });
 

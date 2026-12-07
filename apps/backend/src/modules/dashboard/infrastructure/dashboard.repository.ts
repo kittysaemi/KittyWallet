@@ -187,6 +187,9 @@ export class DashboardRepository {
         userId,
         deletedYn: false,
         transactionDate: { lte: today },
+        // 자동등록 거래(auto_registered_yn=true)는 날짜와 무관하게 최근 내역에서 제외한다(#462).
+        // limit 적용 전에 쿼리 단계에서 걸러야 표시 개수가 줄지 않는다.
+        autoRegisteredYn: false,
         // 할부의 실제 구매(1회차)는 최근 발생한 거래이므로 표시하되, 아직 발생하지 않은
         // 이후 회차(미래 청구분)는 최근내역에서 제외한다.
         OR: [{ installmentId: null }, { installmentSeq: 1 }],

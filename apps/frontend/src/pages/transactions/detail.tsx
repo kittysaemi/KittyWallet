@@ -21,6 +21,8 @@ import type {
   InstallmentInfo,
   TransactionAllocation
 } from "../../entities/transaction/model/transaction.types";
+import { fixedExpenseApi } from "../../entities/fixed-expense/api/fixedExpenseApi";
+import { toSupportErrorMessage } from "../../shared/api/apiError";
 import { STALE_TIME } from "../../shared/constants/queryConfig";
 
 function formatAmount(amount: number, type: "INCOME" | "EXPENSE"): string {
@@ -170,6 +172,10 @@ const TransactionDetailPage: React.FC = () => {
   const [showDeleteDialog, setShowDeleteDialog] = React.useState(false);
   const [deleteError, setDeleteError] = React.useState("");
   const [showSchedule, setShowSchedule] = React.useState(false);
+  const [showMoveDate, setShowMoveDate] = React.useState(false);
+  const [moveDate, setMoveDate] = React.useState("");
+  const [moveError, setMoveError] = React.useState("");
+  const isOffline = usePwaStore((state) => state.networkStatus) === "offline";
 
   const deleteMutation = useMutation({
     mutationFn: () => transactionApi.deleteTransaction(Number(id)),
@@ -198,6 +204,21 @@ const TransactionDetailPage: React.FC = () => {
   });
 
   const tx = txQuery.data?.data;
+  // 자동등록 항목으로 생성된 예정 거래(거래일이 오늘 이후)는 날짜를 옮길 수 있다(온라인 전용, #462).
+  const occurrenceId = tx?.fixed_expense_occurrence_id ?? null;
+  const isScheduledAutoItem = !!tx?.is_scheduled && occurrenceId !== null;
+
+  const moveDateMutation = useMutation({
+    mutationFn: (date: string) => fixedExpenseApi.moveScheduledDate(occurrenceId as number, date),
+    onSuccess: () => {
+      setShowMoveDate(false);
+      setMoveError("");
+      invalidateTransactionRelatedQueries(queryClient);
+      void invalidateTransactionCaches();
+      void queryClient.invalidateQueries({ queryKey: ["fixed-expense"] });
+    },
+    onError: (err: unknown) => setMoveError(toSupportErrorMessage(err))
+  });
   const isTransfer = !!tx && isTransferTransaction(tx);
   const transferGroupId = tx?.transfer_group_id ?? null;
 
@@ -475,6 +496,19 @@ const TransactionDetailPage: React.FC = () => {
                 />
               )}
               {tx.memo && <Row label="메모" value={tx.memo} />}
+              {isScheduledAutoItem && (
+                <>
+                  <Row label="상태" value="예정 거래" />
+                  {tx.fixed_expense_target_month && (
+                    <Row
+                      label="등록 대상 월"
+                      value={`${Number(tx.fixed_expense_target_month.slice(0, 4))}년 ${Number(
+                        tx.fixed_expense_target_month.slice(5, 7)
+                      )}월분`}
+                    />
+                  )}
+                </>
+              )}
             </div>
           </div>
 
@@ -484,6 +518,79 @@ const TransactionDetailPage: React.FC = () => {
               totalLabel={tx.installment_info ? undefined : "결제 총액"}
               iconMap={iconMap}
             />
+          )}
+
+          {isScheduledAutoItem && (
+            <div className="mt-4 rounded-2xl border border-[var(--color-border-primary)] bg-[var(--color-bg-card)] p-5 shadow-[0_4px_16px_var(--color-card-shadow)]">
+              {!showMoveDate ? (
+                <div className="flex items-center justify-between gap-3">
+                  <p className="text-xs text-[var(--color-text-secondary)]">
+                    이 거래의 날짜만 옮길 수 있어요. 자동등록 항목의 매월 결제일은 바뀌지 않아요.
+                  </p>
+                  <button
+                    type="button"
+                    disabled={isOffline}
+                    onClick={() => {
+                      setMoveDate(tx.transaction_date);
+                      setMoveError("");
+                      setShowMoveDate(true);
+                    }}
+                    className="min-h-11 shrink-0 rounded-xl border border-[var(--color-border-primary)] bg-[var(--color-bg-secondary)] px-4 text-sm font-semibold text-[var(--color-text-secondary)] transition hover:bg-[var(--color-primary-soft)] disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    날짜 이동
+                  </button>
+                </div>
+              ) : (
+                <div className="flex flex-col gap-3">
+                  <label className="flex flex-col gap-1 text-sm font-medium text-[var(--color-text-secondary)]">
+                    옮길 날짜
+                    <input
+                      type="date"
+                      value={moveDate}
+                      onChange={(e) => setMoveDate(e.target.value)}
+                      disabled={moveDateMutation.isPending}
+                      className="min-h-11 rounded-xl border border-[var(--color-border-primary)] bg-[var(--color-bg-input)] px-3 py-2 text-base text-[var(--color-text-primary)]"
+                    />
+                  </label>
+                  {isOffline && (
+                    <p className="text-xs text-[var(--color-text-secondary)]">
+                      오프라인에서는 날짜를 옮길 수 없어요.
+                    </p>
+                  )}
+                  {moveError && (
+                    <p className="text-sm text-[var(--color-danger)]" role="alert">
+                      {moveError}
+                    </p>
+                  )}
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      disabled={
+                        !moveDate ||
+                        moveDate === tx.transaction_date ||
+                        moveDateMutation.isPending ||
+                        isOffline
+                      }
+                      onClick={() => moveDateMutation.mutate(moveDate)}
+                      className="min-h-11 flex-1 rounded-xl bg-[var(--color-primary)] text-sm font-semibold text-[var(--color-text-primary)] transition disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {moveDateMutation.isPending ? "옮기는 중..." : "이 날짜로 옮기기"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={moveDateMutation.isPending}
+                      onClick={() => {
+                        setShowMoveDate(false);
+                        setMoveError("");
+                      }}
+                      className="min-h-11 rounded-xl px-4 text-sm font-medium text-[var(--color-text-secondary)] disabled:opacity-50"
+                    >
+                      취소
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
           )}
 
           {tx.installment_seq != null && tx.installment_total_count != null && tx.installment_info && (
@@ -545,6 +652,11 @@ const TransactionDetailPage: React.FC = () => {
           ) : (
             <p className="mb-4 text-sm text-[var(--color-text-secondary)]">
               이 거래를 삭제하시겠습니까? 삭제된 거래는 복구할 수 없습니다.
+            </p>
+          )}
+          {tx?.fixed_expense_occurrence_id != null && (
+            <p className="mb-4 rounded-xl bg-[var(--color-bg-secondary)] px-3 py-2 text-xs text-[var(--color-text-secondary)]">
+              자동등록 항목에 연결된 거래를 삭제하면 해당 월은 취소로 처리되며, 자동으로 다시 등록되지 않습니다. 이번 달은 "등록 안 됨"으로 표시됩니다.
             </p>
           )}
           {deleteError && (

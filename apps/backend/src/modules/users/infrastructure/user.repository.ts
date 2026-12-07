@@ -38,6 +38,8 @@ export class UserRepository {
   async deleteAllUserData(userId: bigint): Promise<void> {
     await this.prisma.$transaction(async (tx) => {
       await tx.syncHistory.deleteMany({ where: { userId } });
+      await tx.cardFixedExpenseOccurrence.deleteMany({ where: { userId } });
+      await tx.cardFixedExpenseAutoItem.deleteMany({ where: { userId } });
       await tx.transaction.deleteMany({ where: { userId } });
       await tx.favoriteTransaction.deleteMany({ where: { userId } });
       await tx.categoryUserSetting.deleteMany({ where: { userId } });

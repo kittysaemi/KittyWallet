@@ -71,7 +71,15 @@ export const PUBLIC_ERROR_CODES = {
   transferInvalidAmount: "F0002",
   transferPairMissing: "F0003",
   transferPairCorrupted: "F0004",
-  favoriteTransactionMissing: "Q0001"
+  favoriteTransactionMissing: "Q0001",
+  fixedExpenseAutoItemMissing: "H0001",
+  fixedExpenseAutoItemInvalid: "H0002",
+  fixedExpenseTransactionNotEligible: "H0003",
+  fixedExpenseTransactionSplit: "H0004",
+  fixedExpenseMonthAlreadyRegistered: "H0005",
+  fixedExpenseMonthNotRegisterable: "H0006",
+  fixedExpenseDateNotMovable: "H0008",
+  fixedExpenseAutoItemRemoved: "H0009"
 } as const;
 
 const internalToPublicCode: Record<string, string> = {
@@ -138,7 +146,15 @@ const internalToPublicCode: Record<string, string> = {
   TRANSFER_002: PUBLIC_ERROR_CODES.transferInvalidAmount,
   TRANSFER_003: PUBLIC_ERROR_CODES.transferPairMissing,
   TRANSFER_004: PUBLIC_ERROR_CODES.transferPairCorrupted,
-  FAVORITE_001: PUBLIC_ERROR_CODES.favoriteTransactionMissing
+  FAVORITE_001: PUBLIC_ERROR_CODES.favoriteTransactionMissing,
+  FIXED_001: PUBLIC_ERROR_CODES.fixedExpenseAutoItemMissing,
+  FIXED_002: PUBLIC_ERROR_CODES.fixedExpenseAutoItemInvalid,
+  FIXED_003: PUBLIC_ERROR_CODES.fixedExpenseTransactionNotEligible,
+  FIXED_004: PUBLIC_ERROR_CODES.fixedExpenseTransactionSplit,
+  FIXED_005: PUBLIC_ERROR_CODES.fixedExpenseMonthAlreadyRegistered,
+  FIXED_006: PUBLIC_ERROR_CODES.fixedExpenseMonthNotRegisterable,
+  FIXED_008: PUBLIC_ERROR_CODES.fixedExpenseDateNotMovable,
+  FIXED_009: PUBLIC_ERROR_CODES.fixedExpenseAutoItemRemoved
 };
 
 export function toPublicErrorCode(internalCode?: string): string {

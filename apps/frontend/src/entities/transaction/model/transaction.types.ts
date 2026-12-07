@@ -29,6 +29,12 @@ export interface TransactionItem {
    * 나누지 않은 결제와 표시 이름이 없는 기존 나눔 데이터는 null이며 대표 카테고리명(category_name)을 표시한다.
    */
   split_display_name?: string | null;
+  /** 예정 거래 여부. 거래일이 오늘(사용자 timezone 기준) 이후인 할부가 아닌 거래이면 true(#462). */
+  is_scheduled?: boolean;
+  /** 이 거래가 연결된 자동등록 항목 월별 기록 ID. 자동등록 항목 연결 거래가 아니면 null. 예정 거래 날짜 이동에 쓴다(#462). */
+  fixed_expense_occurrence_id?: number | null;
+  /** 연결된 월별 기록의 원래 대상 월("YYYY-MM"). 상세 화면의 "N월분" 표시용(#462). */
+  fixed_expense_target_month?: string | null;
   created_at: string;
   updated_at: string;
   installment_id?: number | null;
@@ -187,6 +193,8 @@ export interface TransactionListParams {
   wallet_ids?: string;
   // 할부 거래(installment_id가 있는 거래)를 목록에서 제외한다.
   exclude_installment?: boolean;
+  // 거래일이 오늘 이후인 자동등록 예정 거래(#462)를 목록·건수·페이지에 포함한다. 전체·지갑별 거래내역이 true로 호출한다.
+  include_scheduled?: boolean;
   transaction_type?: string;
   page?: number;
   limit?: number;

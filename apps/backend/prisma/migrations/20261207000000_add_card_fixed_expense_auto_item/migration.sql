@@ -1,0 +1,89 @@
+-- CreateEnum
+CREATE TYPE "FixedExpenseAutoItemStatus" AS ENUM ('ACTIVE', 'PAUSED', 'REMOVED');
+
+-- CreateEnum
+CREATE TYPE "FixedExpenseOccurrenceStatus" AS ENUM ('REGISTERED', 'CANCELLED');
+
+-- CreateEnum
+CREATE TYPE "FixedExpenseOccurrenceOrigin" AS ENUM ('SCHEDULER', 'MANUAL');
+
+-- CreateTable
+CREATE TABLE "CARD_FIXED_EXPENSE_AUTO_ITEM" (
+    "auto_item_id" BIGSERIAL NOT NULL,
+    "user_id" BIGINT NOT NULL,
+    "card_id" BIGINT NOT NULL,
+    "category_id" BIGINT NOT NULL,
+    "name" VARCHAR(50) NOT NULL,
+    "amount" DECIMAL(15,0) NOT NULL,
+    "payment_day" INTEGER NOT NULL,
+    "memo" VARCHAR(200),
+    "status" "FixedExpenseAutoItemStatus" NOT NULL DEFAULT 'ACTIVE',
+    "first_target_month" DATE NOT NULL,
+    "source_transaction_id" BIGINT,
+    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMP(3) NOT NULL,
+    "removed_at" TIMESTAMP(3),
+
+    CONSTRAINT "CARD_FIXED_EXPENSE_AUTO_ITEM_pkey" PRIMARY KEY ("auto_item_id")
+);
+
+-- CreateTable
+CREATE TABLE "CARD_FIXED_EXPENSE_OCCURRENCE" (
+    "occurrence_id" BIGSERIAL NOT NULL,
+    "auto_item_id" BIGINT NOT NULL,
+    "user_id" BIGINT NOT NULL,
+    "target_month" DATE NOT NULL,
+    "scheduled_date" DATE NOT NULL,
+    "status" "FixedExpenseOccurrenceStatus" NOT NULL DEFAULT 'REGISTERED',
+    "transaction_id" BIGINT,
+    "origin" "FixedExpenseOccurrenceOrigin" NOT NULL,
+    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMP(3) NOT NULL,
+
+    CONSTRAINT "CARD_FIXED_EXPENSE_OCCURRENCE_pkey" PRIMARY KEY ("occurrence_id")
+);
+
+-- CreateIndex
+CREATE INDEX "CARD_FIXED_EXPENSE_AUTO_ITEM_user_id_status_idx" ON "CARD_FIXED_EXPENSE_AUTO_ITEM"("user_id", "status");
+
+-- CreateIndex
+CREATE INDEX "CARD_FIXED_EXPENSE_AUTO_ITEM_card_id_idx" ON "CARD_FIXED_EXPENSE_AUTO_ITEM"("card_id");
+
+-- CreateIndex
+CREATE INDEX "CARD_FIXED_EXPENSE_AUTO_ITEM_source_transaction_id_idx" ON "CARD_FIXED_EXPENSE_AUTO_ITEM"("source_transaction_id");
+
+-- CreateIndex
+CREATE INDEX "CARD_FIXED_EXPENSE_OCCURRENCE_user_id_target_month_idx" ON "CARD_FIXED_EXPENSE_OCCURRENCE"("user_id", "target_month");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "CARD_FIXED_EXPENSE_OCCURRENCE_auto_item_id_target_month_key" ON "CARD_FIXED_EXPENSE_OCCURRENCE"("auto_item_id", "target_month");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "CARD_FIXED_EXPENSE_OCCURRENCE_transaction_id_key" ON "CARD_FIXED_EXPENSE_OCCURRENCE"("transaction_id");
+
+-- AddForeignKey
+ALTER TABLE "CARD_FIXED_EXPENSE_AUTO_ITEM" ADD CONSTRAINT "CARD_FIXED_EXPENSE_AUTO_ITEM_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "USER"("user_id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "CARD_FIXED_EXPENSE_AUTO_ITEM" ADD CONSTRAINT "CARD_FIXED_EXPENSE_AUTO_ITEM_card_id_fkey" FOREIGN KEY ("card_id") REFERENCES "CARD"("card_id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "CARD_FIXED_EXPENSE_AUTO_ITEM" ADD CONSTRAINT "CARD_FIXED_EXPENSE_AUTO_ITEM_category_id_fkey" FOREIGN KEY ("category_id") REFERENCES "CATEGORY"("category_id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "CARD_FIXED_EXPENSE_AUTO_ITEM" ADD CONSTRAINT "CARD_FIXED_EXPENSE_AUTO_ITEM_source_transaction_id_fkey" FOREIGN KEY ("source_transaction_id") REFERENCES "TRANSACTION"("transaction_id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "CARD_FIXED_EXPENSE_OCCURRENCE" ADD CONSTRAINT "CARD_FIXED_EXPENSE_OCCURRENCE_auto_item_id_fkey" FOREIGN KEY ("auto_item_id") REFERENCES "CARD_FIXED_EXPENSE_AUTO_ITEM"("auto_item_id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "CARD_FIXED_EXPENSE_OCCURRENCE" ADD CONSTRAINT "CARD_FIXED_EXPENSE_OCCURRENCE_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "USER"("user_id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "CARD_FIXED_EXPENSE_OCCURRENCE" ADD CONSTRAINT "CARD_FIXED_EXPENSE_OCCURRENCE_transaction_id_fkey" FOREIGN KEY ("transaction_id") REFERENCES "TRANSACTION"("transaction_id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- CheckConstraint
+-- 결제일은 1~31, 금액은 0보다 큰 정수다(ERD.md 인덱스·제약). Prisma 스키마로 표현할 수 없어 SQL로만 둔다.
+ALTER TABLE "CARD_FIXED_EXPENSE_AUTO_ITEM" ADD CONSTRAINT "CARD_FIXED_EXPENSE_AUTO_ITEM_payment_day_check" CHECK ("payment_day" BETWEEN 1 AND 31);
+
+ALTER TABLE "CARD_FIXED_EXPENSE_AUTO_ITEM" ADD CONSTRAINT "CARD_FIXED_EXPENSE_AUTO_ITEM_amount_check" CHECK ("amount" > 0);

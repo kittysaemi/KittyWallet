@@ -22,7 +22,9 @@ const DeleteConfirmDialog: React.FC<{
   errorMessage?: string;
   installmentTotalCount?: number | null;
   isTransfer?: boolean;
-}> = ({ onConfirm, onCancel, isDeleting, errorMessage, installmentTotalCount, isTransfer }) => (
+  /** 자동등록 항목 월별 기록에 연결된 거래인지(#462). 삭제 시 취소 처리 안내를 보여 준다. */
+  isAutoItemLinked?: boolean;
+}> = ({ onConfirm, onCancel, isDeleting, errorMessage, installmentTotalCount, isTransfer, isAutoItemLinked }) => (
   <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 px-4 pb-8 sm:items-center sm:pb-0">
     <div className="w-full max-w-[400px] rounded-2xl border border-[var(--color-border-primary)] bg-[var(--color-bg-card)] p-6 shadow-xl">
       <h2 className="mb-2 text-base font-bold text-[var(--color-text-primary)]">거래 삭제</h2>
@@ -40,6 +42,11 @@ const DeleteConfirmDialog: React.FC<{
       ) : (
         <p className="mb-4 text-sm text-[var(--color-text-secondary)]">
           이 거래를 삭제하시겠습니까? 삭제된 거래는 복구할 수 없습니다.
+        </p>
+      )}
+      {isAutoItemLinked && (
+        <p className="mb-4 rounded-xl bg-[var(--color-bg-secondary)] px-3 py-2 text-xs text-[var(--color-text-secondary)]">
+          자동등록 항목에 연결된 거래를 삭제하면 해당 월은 취소로 처리되며, 자동으로 다시 등록되지 않습니다. 이번 달은 "등록 안 됨"으로 표시됩니다.
         </p>
       )}
       {errorMessage && (
@@ -330,6 +337,7 @@ const TransactionEditPage: React.FC = () => {
           errorMessage={deleteError}
           installmentTotalCount={transaction.installment_total_count}
           isTransfer={!!transferGroupId}
+          isAutoItemLinked={transaction.fixed_expense_occurrence_id != null}
         />
       )}
     </>

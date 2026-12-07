@@ -326,11 +326,11 @@ describe("TransactionForm - 나눠 등록 저장 (#461)", () => {
     expect(transactionApi.createTransaction).not.toHaveBeenCalled();
   });
 
-  it("나눈 결제에는 고정지출 체크박스를 표시하지 않고 false로 보낸다", async () => {
+  it("고정지출 체크박스는 없고 나눈 결제는 fixed_expense_yn을 보내지 않는다(#462)", async () => {
     render(<TransactionForm onSuccess={vi.fn()} />, { wrapper: createWrapper() });
     await userEvent.type(screen.getByLabelText("금액"), "60000");
     await selectWallet("삼성카드");
-    expect(await screen.findByRole("checkbox", { name: "고정지출" })).toBeInTheDocument();
+    expect(screen.queryByRole("checkbox", { name: "고정지출" })).not.toBeInTheDocument();
 
     await pickCategory("식비");
     await userEvent.click(screen.getByRole("button", { name: "나누기" }));
@@ -341,9 +341,9 @@ describe("TransactionForm - 나눠 등록 저장 (#461)", () => {
 
     expect(screen.queryByRole("checkbox", { name: "고정지출" })).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "거래 등록" }));
-    expect(vi.mocked(transactionApi.createTransaction).mock.calls[0][0]).toMatchObject({
-      fixed_expense_yn: false
-    });
+    expect(vi.mocked(transactionApi.createTransaction).mock.calls[0][0]).not.toHaveProperty(
+      "fixed_expense_yn"
+    );
   });
 });
 

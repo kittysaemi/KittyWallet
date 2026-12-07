@@ -218,6 +218,8 @@ const WalletTransactionsPage: React.FC<WalletTransactionsPageProps> = ({ walletT
         end_date: end,
         page: pageParam as number,
         limit: QUERY_LIMIT.PAGE,
+        // 자동등록 예정 거래도 선택 기간에 예정 표시와 함께 보여준다. 카드 기간 사용액은 서버가 거래일이 도래한 거래만 센다(#462).
+        include_scheduled: true,
       }),
     initialPageParam: 1,
     getNextPageParam: (lastPage, allPages) => {

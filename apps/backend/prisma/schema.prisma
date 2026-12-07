@@ -32,6 +32,8 @@ model User {
   favoriteTransactions FavoriteTransaction[]
   transactionItems     TransactionItem[]
   cardInstallmentItems CardInstallmentItem[]
+  fixedExpenseAutoItems CardFixedExpenseAutoItem[]
+  fixedExpenseOccurrences CardFixedExpenseOccurrence[]
 
   @@map("USER")
 }
@@ -142,6 +144,7 @@ model Category {
   favoriteTransactions FavoriteTransaction[]
   transactionItems     TransactionItem[]
   cardInstallmentItems CardInstallmentItem[]
+  fixedExpenseAutoItems CardFixedExpenseAutoItem[]
 
   @@unique([userId, categoryName], map: "CATEGORY_user_id_category_name_key")
   @@index([userId])
@@ -207,6 +210,7 @@ model Card {
   user             User              @relation(fields: [userId], references: [userId])
   icon             Icon              @relation(fields: [iconId], references: [iconId])
   cardInstallments CardInstallment[]
+  fixedExpenseAutoItems CardFixedExpenseAutoItem[]
 
   @@index([userId])
   @@index([userId, cardName])
@@ -291,6 +295,8 @@ model Transaction {
   syncHistories   SyncHistory[]
   cardInstallment CardInstallment? @relation(fields: [installmentId], references: [installmentId])
   transactionItems TransactionItem[]
+  fixedExpenseAutoItemsAsSource CardFixedExpenseAutoItem[]
+  fixedExpenseOccurrence    CardFixedExpenseOccurrence?
 
   @@unique([userId, syncClientId, clientTempId], map: "TRANSACTION_user_id_sync_client_id_client_temp_id_key")
   @@index([userId])
@@ -447,4 +453,73 @@ model CardInstallmentItem {
   @@index([userId])
   @@index([categoryId])
   @@map("CARD_INSTALLMENT_ITEM")
+}
+
+// 카드 고정지출 자동등록 항목(#462, 데이터구조정의.md 15-2). 항목·월별 기록은 물리 삭제하지 않는다.
+enum FixedExpenseAutoItemStatus {
+  ACTIVE
+  PAUSED
+  REMOVED
+}
+
+enum FixedExpenseOccurrenceStatus {
+  REGISTERED
+  CANCELLED
+}
+
+enum FixedExpenseOccurrenceOrigin {
+  SCHEDULER
+  MANUAL
+}
+
+model CardFixedExpenseAutoItem {
+  autoItemId          BigInt                     @id @default(autoincrement()) @map("auto_item_id")
+  userId              BigInt                     @map("user_id")
+  cardId              BigInt                     @map("card_id")
+  categoryId          BigInt                     @map("category_id")
+  name                String                     @db.VarChar(50)
+  amount              Decimal                    @db.Decimal(15, 0)
+  paymentDay          Int                        @map("payment_day")
+  memo                String?                    @db.VarChar(200)
+  status              FixedExpenseAutoItemStatus @default(ACTIVE)
+  firstTargetMonth    DateTime                   @map("first_target_month") @db.Date
+  sourceTransactionId BigInt?                    @map("source_transaction_id")
+  pendingMonth        DateTime?                  @map("pending_month") @db.Date
+  createdAt           DateTime                   @default(now()) @map("created_at")
+  updatedAt           DateTime                   @updatedAt @map("updated_at")
+  removedAt           DateTime?                  @map("removed_at")
+
+  user              User                         @relation(fields: [userId], references: [userId])
+  card              Card                         @relation(fields: [cardId], references: [cardId])
+  category          Category                     @relation(fields: [categoryId], references: [categoryId])
+  sourceTransaction Transaction?                 @relation(fields: [sourceTransactionId], references: [transactionId], onDelete: SetNull)
+  occurrences       CardFixedExpenseOccurrence[]
+
+  @@index([userId, status])
+  @@index([cardId])
+  @@index([sourceTransactionId])
+  @@map("CARD_FIXED_EXPENSE_AUTO_ITEM")
+}
+
+// 자동등록 항목의 월별 등록 기록(데이터구조정의.md 15-3). 이번 달 상태(등록됨/등록 안 됨)는 저장하지 않고 계산한다.
+model CardFixedExpenseOccurrence {
+  occurrenceId  BigInt                       @id @default(autoincrement()) @map("occurrence_id")
+  autoItemId    BigInt                       @map("auto_item_id")
+  userId        BigInt                       @map("user_id")
+  targetMonth   DateTime                     @map("target_month") @db.Date
+  scheduledDate DateTime                     @map("scheduled_date") @db.Date
+  status        FixedExpenseOccurrenceStatus @default(REGISTERED)
+  transactionId BigInt?                      @map("transaction_id")
+  origin        FixedExpenseOccurrenceOrigin
+  createdAt     DateTime                     @default(now()) @map("created_at")
+  updatedAt     DateTime                     @updatedAt @map("updated_at")
+
+  autoItem    CardFixedExpenseAutoItem @relation(fields: [autoItemId], references: [autoItemId])
+  user        User                     @relation(fields: [userId], references: [userId])
+  transaction Transaction?             @relation(fields: [transactionId], references: [transactionId], onDelete: SetNull)
+
+  @@unique([autoItemId, targetMonth], map: "CARD_FIXED_EXPENSE_OCCURRENCE_auto_item_id_target_month_key")
+  @@unique([transactionId], map: "CARD_FIXED_EXPENSE_OCCURRENCE_transaction_id_key")
+  @@index([userId, targetMonth])
+  @@map("CARD_FIXED_EXPENSE_OCCURRENCE")
 }

@@ -124,9 +124,6 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
   const [nextMonthCash, setNextMonthCash] = React.useState<boolean>(
     initialData?.next_month_cash_yn ?? false
   );
-  const [fixedExpense, setFixedExpense] = React.useState<boolean>(
-    initialData?.fixed_expense_yn ?? false
-  );
   const [errors, setErrors] = React.useState<Record<string, string>>({});
   const [apiError, setApiError] = React.useState<string>("");
 
@@ -319,28 +316,10 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
   const nextMonthCashEligible = walletType === "ACCOUNT" && walletId > 0 && txType === "EXPENSE";
   const nextMonthCashPayload = { next_month_cash_yn: nextMonthCashEligible && nextMonthCash };
 
-  // "고정지출"은 카드 일시불 지출 거래에만 저장한다(화면정의 고정지출 체크박스).
-  // 대상이 아니게 되면 false로 저장하고, 지난달 이전 날짜·오프라인 때문에 숨긴 경우에는
-  // 값을 보내지 않아 저장된 값을 유지한다. 고정지출 자동화 설정은 자동 등록 on/off만 제어하므로
-  // 체크박스 표시와 무관하다.
+  // "고정지출" 체크는 #462에서 관리 화면 "거래관리 > 자동등록 거래"로 옮겼으므로 등록·수정 화면에서 제거했다(화면정의 고정지출 체크박스).
+  // fixed_expense_yn은 하위호환 필드로 남기며 이 화면은 값을 보내지 않는다. 서버는 카드 일시불 지출이 아니게 된 거래의 값을 스스로 false로 정리한다.
   const isInstallmentInput =
     isInstallmentTx || (!!installmentMonthsStr && parseInt(installmentMonthsStr, 10) >= 2);
-  // 나눠 등록한 결제는 고정지출 체크 대상이 아니다(고정지출 연결 거래는 단일 카테고리만 허용, #461).
-  const fixedExpenseTypeEligible =
-    walletType === "CARD" &&
-    walletId > 0 &&
-    txType === "EXPENSE" &&
-    !isInstallmentInput &&
-    !appliedSplit;
-  const fixedExpenseVisible =
-    fixedExpenseTypeEligible &&
-    networkStatus === "online" &&
-    date.slice(0, 7) === today.slice(0, 7);
-  const fixedExpensePayload: { fixed_expense_yn?: boolean } = fixedExpenseVisible
-    ? { fixed_expense_yn: fixedExpense }
-    : fixedExpenseTypeEligible
-      ? {}
-      : { fixed_expense_yn: false };
 
   // 나눈 입력을 초기화한다(카테고리도 다시 고르게 한다: 화면정의 "나누기 취소").
   function resetSplit() {
@@ -564,7 +543,6 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
         memo: parsed.data.memo ?? null,
         transaction_date: parsed.data.transaction_date,
         ...nextMonthCashPayload,
-        ...fixedExpensePayload,
         ...splitPayload,
         timezone
       });
@@ -574,7 +552,6 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
         timezone,
         ...installmentPayload,
         ...nextMonthCashPayload,
-        ...fixedExpensePayload,
         ...(appliedSplit
           ? {
               allocations: itemsToAllocationInputs(appliedSplit),
@@ -623,6 +600,7 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
     walletId > 0 &&
     txType === "EXPENSE" &&
     !initialData?.auto_registered_yn &&
+    !initialData?.fixed_expense_occurrence_id &&
     !readOnly &&
     online;
   const amountValue = amountStr ? parseInt(amountStr.replace(/,/g, ""), 10) : 0;
@@ -992,21 +970,6 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
           <span className="text-sm font-medium text-[var(--color-text-primary)]">
             {date ? `${getNextMonthNumber(date)}월 현금 동일 사용` : "다음 달 현금 동일 사용"}
           </span>
-        </label>
-      )}
-
-      {/* 고정지출 (카드 일시불 지출, 이번 달 거래, 온라인일 때만. 자동화 설정과 무관) */}
-      {fixedExpenseVisible && (
-        <label className="flex min-h-11 cursor-pointer items-center gap-3 rounded-xl border border-[var(--color-border-primary)] bg-[var(--color-bg-input)] px-3 py-2">
-          <input
-            type="checkbox"
-            name="fixed_expense_yn"
-            checked={fixedExpense}
-            onChange={(e) => setFixedExpense(e.target.checked)}
-            disabled={isSaving}
-            className="h-5 w-5 shrink-0 accent-[var(--color-primary)]"
-          />
-          <span className="text-sm font-medium text-[var(--color-text-primary)]">고정지출</span>
         </label>
       )}
 

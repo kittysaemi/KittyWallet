@@ -54,6 +54,7 @@ export class TransactionsController {
       categoryIds: parseCategoryIds(query.category_ids),
       walletRefs: parseWalletRefs(query.wallet_ids),
       excludeInstallment: query.exclude_installment === "true",
+      includeScheduled: query.include_scheduled === "true",
       transactionType: query.transaction_type,
       page,
       limit,

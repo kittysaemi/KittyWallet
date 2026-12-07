@@ -60,6 +60,7 @@ describe("AppSettingsPage", () => {
     expect(screen.getByRole("button", { name: "뒤로" })).toBeInTheDocument();
     expect(screen.getByLabelText("표시 통화")).toHaveValue("KRW");
     expect(screen.queryByLabelText("거래내역 표시 개수")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("고정지출 자동화 사용")).not.toBeInTheDocument();
     expect(document.documentElement.dataset.theme).toBe("mint");
   });
 
@@ -106,8 +107,7 @@ describe("AppSettingsPage", () => {
           currency: "KRW",
           sync_enabled: true,
           timezone: "Asia/Seoul",
-          transaction_list_page_size: 20,
-          fixed_expense_auto_enabled: false
+          transaction_list_page_size: 20
         }
       })
     );
