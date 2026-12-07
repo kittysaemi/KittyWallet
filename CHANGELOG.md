@@ -1,3 +1,10 @@
+# [1.58.0](https://github.com/kittysaemi/KittyWallet/compare/v1.57.0...v1.58.0) (2026-12-07)
+
+
+### Features
+
+* **fixed-expense:** 카드 고정지출 관리와 자동등록 개편 ([#462](https://github.com/kittysaemi/KittyWallet/issues/462)) ([6d49b4c](https://github.com/kittysaemi/KittyWallet/commit/6d49b4c17a24746f1afc62412f422401e9779f99))
+
 # [1.57.0](https://github.com/kittysaemi/KittyWallet/compare/v1.56.1...v1.57.0) (2026-12-06)
 
 
