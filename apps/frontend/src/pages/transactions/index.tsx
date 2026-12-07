@@ -59,7 +59,9 @@ function getFilterParams(filters: Filters) {
       ? filters.walletRefs.map(walletRefKey).join(",")
       : undefined,
     transaction_type: filters.transactionType,
-    exclude_installment: filters.excludeInstallment ? true : undefined
+    exclude_installment: filters.excludeInstallment ? true : undefined,
+    // 자동등록 예정 거래(거래일이 오늘 이후)도 선택 기간에 표시한다. 목록·건수·페이지·위치 계산이 같은 조건을 쓴다(#462).
+    include_scheduled: true
   };
 }
 
@@ -131,6 +133,16 @@ interface TransactionCardProps {
 
 const TransactionCard: React.FC<TransactionCardProps> = ({ item, iconMap, categoryIconMap }) => {
   const navigate = useNavigate();
+  const location = useLocation();
+  // 자동등록 예정 거래는 상세에서 날짜를 옮길 수 있으므로 상세 화면으로 이동한다(화면정의 거래 상세 — 예정 거래, #462).
+  const isScheduledAutoItem = item.is_scheduled === true && item.fixed_expense_occurrence_id != null;
+  const target = isScheduledAutoItem
+    ? `/transactions/${item.transaction_id}`
+    : `/transactions/${item.transaction_id}/edit`;
+  const go = () =>
+    isScheduledAutoItem
+      ? navigate(target, { state: { editable: true, returnTo: `${location.pathname}${location.search}` } })
+      : navigate(target);
   const iconId = categoryIconMap.get(item.category_id);
   const icon = iconId ? iconMap.get(iconId) : undefined;
   const isAutoRegisteredExpense = item.transaction_type === "EXPENSE" && item.auto_registered_yn === true;
@@ -138,10 +150,10 @@ const TransactionCard: React.FC<TransactionCardProps> = ({ item, iconMap, catego
   return (
     <div
       className={`${cardClass} flex cursor-pointer items-center gap-3 p-4 transition hover:bg-[var(--color-bg-secondary)]`}
-      onClick={() => navigate(`/transactions/${item.transaction_id}/edit`)}
+      onClick={go}
       role="button"
       tabIndex={0}
-      onKeyDown={(e) => e.key === "Enter" && navigate(`/transactions/${item.transaction_id}/edit`)}
+      onKeyDown={(e) => e.key === "Enter" && go()}
     >
       <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--color-bg-secondary)]">
         {icon ? (
@@ -172,6 +184,11 @@ const TransactionCard: React.FC<TransactionCardProps> = ({ item, iconMap, catego
         </p>
         <p className="flex items-center gap-1 text-xs text-[var(--color-text-secondary)]">
           <span className="truncate">{item.wallet_name}</span>
+          {item.is_scheduled && (
+            <span className="shrink-0 inline-block rounded px-1 py-0.5 text-[10px] font-medium leading-none bg-[var(--color-primary-soft)] text-[var(--color-primary)]">
+              예정
+            </span>
+          )}
           {item.wallet_deleted && (
             <span className="shrink-0 inline-block rounded px-1 py-0.5 text-[10px] font-medium leading-none bg-[var(--color-bg-secondary)] text-[var(--color-text-caption)]">
               삭제된 지갑

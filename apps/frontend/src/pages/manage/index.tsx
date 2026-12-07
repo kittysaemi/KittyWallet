@@ -21,7 +21,7 @@ import type {
 import { IconPickerSheet } from "../../features/icons/IconPickerSheet";
 import { IconSelect } from "../../features/icons/IconSelect";
 import { StatisticsExcludeSheet } from "../../features/categories/StatisticsExcludeSheet";
-import { FavoriteTransactionsManageTab } from "../../features/favorite-transactions/FavoriteTransactionsManageTab";
+import { TransactionManageTab } from "../../features/transaction-management/TransactionManageTab";
 import { Button } from "../../shared/ui/Button";
 import { IconRenderer } from "../../shared/ui/IconRenderer";
 import { useNavigate, useSearchParams } from "react-router-dom";
@@ -32,7 +32,7 @@ import {
 } from "../../pwa/cache/cacheInvalidation";
 import { toSupportErrorMessage } from "../../shared/api/apiError";
 
-type ManageTab = "accounts" | "cards" | "categories" | "icons" | "favorites";
+type ManageTab = "accounts" | "cards" | "categories" | "icons" | "transactions";
 
 const cardClass =
   "rounded-2xl border border-[var(--color-border-primary)] bg-[var(--color-bg-card)] shadow-[0_4px_16px_var(--color-card-shadow)]";
@@ -1836,14 +1836,17 @@ const TABS: { key: ManageTab; label: string }[] = [
   { key: "cards", label: "카드" },
   { key: "categories", label: "카테고리" },
   { key: "icons", label: "아이콘" },
-  { key: "favorites", label: "자주 쓰는 거래" }
+  { key: "transactions", label: "거래관리" }
 ];
 
-const VALID_TABS = new Set<ManageTab>(["accounts", "cards", "categories", "icons", "favorites"]);
+const VALID_TABS = new Set<ManageTab>(["accounts", "cards", "categories", "icons", "transactions"]);
 
 const ManagePage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
-  const rawTab = searchParams.get("tab") as ManageTab;
+  // 기존 `/manage?tab=favorites` 진입은 거래관리 탭의 "자주 쓰는 거래" 서브탭으로 이어 준다(화면정의 §22 호환).
+  const rawTab = (searchParams.get("tab") === "favorites"
+    ? "transactions"
+    : searchParams.get("tab")) as ManageTab;
   const tab: ManageTab = VALID_TABS.has(rawTab) ? rawTab : "accounts";
 
   const setTab = (next: ManageTab) => setSearchParams({ tab: next }, { replace: true });
@@ -1875,7 +1878,7 @@ const ManagePage: React.FC = () => {
         {tab === "cards" && <CardsTab />}
         {tab === "categories" && <CategoriesTab />}
         {tab === "icons" && <IconsTab />}
-        {tab === "favorites" && <FavoriteTransactionsManageTab />}
+        {tab === "transactions" && <TransactionManageTab />}
       </div>
     </div>
   );

@@ -83,6 +83,11 @@ export const TransactionReadOnlyRow: React.FC<TransactionReadOnlyRowProps> = ({
         </p>
         <p className="flex items-center gap-1 truncate text-xs text-[var(--color-text-secondary)]">
           <span className="shrink-0">{formatDate(tx.transaction_date)}</span>
+          {tx.is_scheduled && (
+            <span className="shrink-0 inline-block rounded px-1 py-0.5 text-[10px] font-medium leading-none bg-[var(--color-primary-soft)] text-[var(--color-primary)]">
+              예정
+            </span>
+          )}
           {showWallet && (
             <>
               <span className="shrink-0 text-[var(--color-text-caption)]">·</span>

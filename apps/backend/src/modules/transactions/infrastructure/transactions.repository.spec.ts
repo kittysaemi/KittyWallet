@@ -201,7 +201,8 @@ describe("TransactionsRepository - 나눠 등록 쓰기 (#461)", () => {
       $transaction: jest.fn((fn: (t: unknown) => unknown) => fn(tx)),
       category: { findMany: jest.fn() },
       cardInstallment: { findFirst: jest.fn() },
-      transaction: { create: jest.fn().mockResolvedValue({ transactionId: 1n }) }
+      transaction: { create: jest.fn().mockResolvedValue({ transactionId: 1n }) },
+      cardFixedExpenseOccurrence: { findUnique: jest.fn() }
     };
     repository = new TransactionsRepository(prisma as unknown as PrismaService);
   });
@@ -347,8 +348,16 @@ describe("TransactionsRepository - 나눠 등록 쓰기 (#461)", () => {
     });
   });
 
-  it("isLinkedToFixedExpenseAutoItem: #462 병합 전에는 항상 false", async () => {
-    await expect(repository.isLinkedToFixedExpenseAutoItem(1n)).resolves.toBe(false);
+  it("isLinkedToFixedExpenseAutoItem: 월별 등록 기록의 transaction_id 연결로만 판별한다", async () => {
+    const { findUnique } = prisma.cardFixedExpenseOccurrence as { findUnique: jest.Mock };
+    findUnique.mockResolvedValueOnce({ occurrenceId: 50n }).mockResolvedValueOnce(null);
+
+    await expect(repository.isLinkedToFixedExpenseAutoItem(1n)).resolves.toBe(true);
+    await expect(repository.isLinkedToFixedExpenseAutoItem(2n)).resolves.toBe(false);
+    expect(findUnique).toHaveBeenNthCalledWith(1, {
+      where: { transactionId: 1n },
+      select: { occurrenceId: true }
+    });
   });
 
   it("createInstallmentWithTransactions: allocations는 할부 항목으로만 저장하고(회차에는 만들지 않음) replaceTransactionId 원거래를 같은 트랜잭션에서 삭제한다", async () => {

@@ -17,7 +17,16 @@ export type TransactionWithCategory = Transaction & { category: Category };
 export type TransactionWithInstallment = Transaction & {
   category: Category;
   cardInstallment: CardInstallment | null;
+  /** 자동등록 항목 월별 기록 연결(#462). 조회 시에만 채운다. */
+  fixedExpenseOccurrence?: { occurrenceId: bigint; targetMonth?: Date } | null;
 };
+
+// 목록·상세 조회가 함께 읽는 관계. fixed_expense_occurrence_id·fixed_expense_target_month(#462)를 위해 월별 기록의 ID와 대상 월을 읽는다.
+const LIST_INCLUDE = {
+  category: true,
+  cardInstallment: true,
+  fixedExpenseOccurrence: { select: { occurrenceId: true, targetMonth: true } }
+} satisfies Prisma.TransactionInclude;
 
 // 다중 선택 지갑 필터(#353): 지갑은 (지갑유형, 지갑ID) 쌍으로만 식별되므로 ID 목록이 아니라
 // 쌍의 목록으로 받는다(계좌 1번과 카드 1번은 서로 다른 지갑이다).
@@ -44,6 +53,7 @@ export interface FindTransactionsCondition {
   excludeInstallment?: boolean;
   transactionType?: TransactionType;
   // 이 날짜(사용자 설정 timezone 기준 오늘, UTC 자정) 이후의 할부가 아닌 거래를 제외한다(#443).
+  // 자동등록 예정 거래를 목록에 포함하는 호출(include_scheduled=true, #462)은 지정하지 않는다.
   visibleUntil?: Date;
 }
 
@@ -203,7 +213,7 @@ export class TransactionsRepository {
   ): Promise<TransactionWithInstallment[]> {
     return this.prisma.transaction.findMany({
       where: this.buildWhere(condition),
-      include: { category: true, cardInstallment: true },
+      include: LIST_INCLUDE,
       orderBy,
       skip: (page - 1) * limit,
       take: limit
@@ -217,14 +227,15 @@ export class TransactionsRepository {
   findById(transactionId: bigint, userId: bigint): Promise<TransactionWithInstallment | null> {
     return this.prisma.transaction.findFirst({
       where: { transactionId, userId, deletedYn: false },
-      include: { category: true, cardInstallment: true }
+      include: LIST_INCLUDE
     });
   }
 
   findRecent(userId: bigint, limit: number): Promise<TransactionWithInstallment[]> {
     return this.prisma.transaction.findMany({
-      where: { userId, deletedYn: false },
-      include: { category: true, cardInstallment: true },
+      // 자동등록 거래(auto_registered_yn=true)는 날짜와 무관하게 제외한다. limit 적용 전에 조회 조건으로 거른다(#462).
+      where: { userId, deletedYn: false, autoRegisteredYn: false },
+      include: LIST_INCLUDE,
       orderBy: [{ transactionDate: "desc" }, { createdAt: "desc" }],
       take: limit
     });
@@ -490,11 +501,15 @@ export class TransactionsRepository {
   }
 
   /**
-   * 고정지출 자동등록 항목의 월별 등록 기록에 연결된 거래인지(#462). 이 브랜치에는 월별 등록 기록이 없어
-   * 항상 false이며, #462 병합 시 월별 등록 기록(transaction_id) 조회로 교체해야 한다.
+   * 고정지출 자동등록 항목의 월별 등록 기록에 연결된 거래인지(#462). 연결은 월별 기록의 transaction_id로만
+   * 판별한다. 가져오기의 원본 거래(source_transaction_id)는 연결 거래가 아니다.
    */
-  async isLinkedToFixedExpenseAutoItem(_transactionId: bigint): Promise<boolean> {
-    return false;
+  async isLinkedToFixedExpenseAutoItem(transactionId: bigint): Promise<boolean> {
+    const occurrence = await this.prisma.cardFixedExpenseOccurrence.findUnique({
+      where: { transactionId },
+      select: { occurrenceId: true }
+    });
+    return occurrence !== null;
   }
 
   /**

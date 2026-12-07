@@ -120,6 +120,8 @@ describe("DashboardRepository", () => {
             deletedYn: false,
             // 카드 고정지출 자동 등록 등 오늘 이후 날짜 거래는 제외한다(#443).
             transactionDate: { lte: today },
+            // 자동등록 거래는 날짜와 무관하게 최근 내역에서 제외하며 limit 적용 전에 쿼리로 거른다(#462).
+            autoRegisteredYn: false,
             OR: [{ installmentId: null }, { installmentSeq: 1 }],
             transferGroupId: null,
             category: { categoryName: { not: "계좌금액이동" } }

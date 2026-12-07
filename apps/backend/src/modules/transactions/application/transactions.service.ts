@@ -2,6 +2,7 @@ import { HttpStatus, Injectable } from "@nestjs/common";
 import { Prisma, TransactionType, WalletType } from "@prisma/client";
 import { AppException } from "../../../common/exceptions/app.exception";
 import { getTodayInTimezone } from "../../../common/utils/date.util";
+import { FixedExpenseOccurrenceService } from "../../fixed-expense/application/fixed-expense-occurrence.service";
 import { resolveTimezoneSetting } from "../../settings/domain/settings-policy";
 import {
   AllocationInput,
@@ -76,6 +77,8 @@ interface GetTransactionsCommand {
   categoryIds?: number[];
   walletRefs?: Array<{ walletType: "ACCOUNT" | "CARD"; walletId: number }>;
   excludeInstallment?: boolean;
+  // true이면 거래일이 오늘 이후인 자동등록 예정 거래도 선택 기간 조건에 맞으면 포함한다(#462).
+  includeScheduled?: boolean;
   transactionType?: string;
   page: number;
   limit: number;
@@ -154,6 +157,12 @@ export interface TransactionItem {
   category_split_yn: boolean;
   /** 나눈 결제의 표시 이름(#461). 나누지 않은 결제와 표시 이름이 없는 기존 나눔 데이터는 null이다. 할부 회차는 소속 할부의 값이다. */
   split_display_name: string | null;
+  /** 예정 거래 여부. 거래일이 오늘(사용자 timezone 기준) 이후인 할부가 아닌 거래이면 true(#462). */
+  is_scheduled: boolean;
+  /** 이 거래가 연결된 카드 고정지출 월별 기록 ID. 자동등록 항목 연결 거래가 아니면 null(#462). */
+  fixed_expense_occurrence_id: number | null;
+  /** 연결된 월별 기록의 원래 대상 월("YYYY-MM"). 상세 화면의 "N월분" 표시용(거래API 초안에 없는 추가 필드). */
+  fixed_expense_target_month: string | null;
   created_at: string;
   updated_at: string;
   installment_id?: number | null;
@@ -231,7 +240,11 @@ function isFixedExpenseEligible(
 
 @Injectable()
 export class TransactionsService {
-  constructor(private readonly transactionsRepository: TransactionsRepository) {}
+  constructor(
+    private readonly transactionsRepository: TransactionsRepository,
+    // 거래 삭제 시 자동등록 항목 월별 기록을 CANCELLED로 바꾸는 공개 Service(#462). 단위 테스트에서는 생략할 수 있다.
+    private readonly fixedExpenseOccurrences?: FixedExpenseOccurrenceService
+  ) {}
 
   async updateTransaction(command: UpdateTransactionCommand): Promise<UpdateTransactionResult> {
     const existing = await this.transactionsRepository.findById(
@@ -677,6 +690,9 @@ export class TransactionsService {
       throw err;
     }
 
+    // 자동등록 항목에 연결된 거래를 삭제하면 해당 월 기록을 CANCELLED로 처리한다(자동으로 새로 등록하지 않는다, #462).
+    await this.fixedExpenseOccurrences?.cancelByDeletedTransaction(userId, transactionId);
+
     return {
       transaction_id: Number(deleted.transactionId),
       deleted_yn: true,
@@ -706,7 +722,8 @@ export class TransactionsService {
     const timezone = resolveTimezoneSetting(
       await this.transactionsRepository.getUserTimezoneSetting(command.userId)
     );
-    const visibleUntil = new Date(`${getTodayInTimezone(timezone)}T00:00:00.000Z`);
+    const todayStr = getTodayInTimezone(timezone);
+    const visibleUntil = new Date(`${todayStr}T00:00:00.000Z`);
 
     const condition: FindTransactionsCondition = {
       userId: command.userId,
@@ -726,7 +743,8 @@ export class TransactionsService {
       })),
       excludeInstallment: command.excludeInstallment,
       transactionType: command.transactionType as TransactionType | undefined,
-      visibleUntil
+      // include_scheduled=true이면 예정 거래도 목록·건수·페이지에 포함한다. 카드 기간 사용액은 아래에서 항상 visibleUntil을 쓴다(#462).
+      visibleUntil: command.includeScheduled ? undefined : visibleUntil
     };
 
     const orderBy = this.buildOrderBy(command.sort);
@@ -759,7 +777,7 @@ export class TransactionsService {
         : Promise.resolve(null)
     ]);
 
-    const items = await this.attachWalletNames(transactions);
+    const items = await this.attachWalletNames(transactions, todayStr);
     const period_summary = isCardFilter ? { total_expense: cardExpense as number } : null;
 
     return { items, page: command.page, limit: command.limit, total_count: total, period_summary };
@@ -771,7 +789,7 @@ export class TransactionsService {
       throw new AppException("TX_005", "거래 내역을 찾을 수 없습니다.", HttpStatus.NOT_FOUND);
     }
 
-    const [item] = await this.attachWalletNames([transaction]);
+    const [item] = await this.attachWalletNames([transaction], undefined, userId);
     const detail: TransactionDetailItem = {
       ...item,
       allocations: await this.getAllocations(transaction, userId, item.category_split_yn)
@@ -947,7 +965,7 @@ export class TransactionsService {
     limit: number
   ): Promise<{ items: TransactionItem[] }> {
     const transactions = await this.transactionsRepository.findRecent(userId, limit);
-    const items = await this.attachWalletNames(transactions);
+    const items = await this.attachWalletNames(transactions, undefined, userId);
     return { items };
   }
 
@@ -965,8 +983,11 @@ export class TransactionsService {
   }
 
   private async attachWalletNames(
-    transactions: TransactionWithInstallment[]
+    transactions: TransactionWithInstallment[],
+    knownToday?: string,
+    userId?: bigint
   ): Promise<TransactionItem[]> {
+    const today = await this.resolveTodayForScheduled(transactions, knownToday, userId);
     const accountIds = transactions
       .filter((t) => t.walletType === "ACCOUNT")
       .map((t) => t.walletId);
@@ -984,13 +1005,42 @@ export class TransactionsService {
       cards.map((c) => [String(c.cardId), { name: c.cardName, deleted: c.deletedYn || !c.useYn }])
     );
 
-    return transactions.map((t) => this.toItem(t, accountMap, cardMap));
+    return transactions.map((t) => this.toItem(t, accountMap, cardMap, today));
+  }
+
+  /**
+   * is_scheduled 판단에 쓰는 사용자 timezone 기준 오늘. 거래일이 모두 충분히 과거이면(어느 timezone에서도 오늘 이후가 될 수 없으면)
+   * 설정 조회 없이 null을 돌려준다.
+   */
+  private async resolveTodayForScheduled(
+    transactions: TransactionWithInstallment[],
+    knownToday?: string,
+    userId?: bigint
+  ): Promise<string | null> {
+    if (knownToday) {
+      return knownToday;
+    }
+    if (userId === undefined) {
+      return null;
+    }
+    const earliestToday = new Date(Date.now() - 36 * 60 * 60 * 1000).toISOString().split("T")[0];
+    const mayBeScheduled = transactions.some(
+      (t) => !t.installmentId && t.transactionDate.toISOString().split("T")[0] > earliestToday
+    );
+    if (!mayBeScheduled) {
+      return null;
+    }
+    const timezone = resolveTimezoneSetting(
+      await this.transactionsRepository.getUserTimezoneSetting(userId)
+    );
+    return getTodayInTimezone(timezone);
   }
 
   private toItem(
     t: TransactionWithInstallment,
     accountMap: Map<string, { name: string; deleted: boolean }>,
-    cardMap: Map<string, { name: string; deleted: boolean }>
+    cardMap: Map<string, { name: string; deleted: boolean }>,
+    today: string | null
   ): TransactionItem {
     const wallet =
       t.walletType === "ACCOUNT"
@@ -1020,6 +1070,16 @@ export class TransactionsService {
       split_display_name: t.installmentId
         ? (t.cardInstallment?.splitDisplayName ?? null)
         : t.splitDisplayName,
+      is_scheduled:
+        today !== null &&
+        !t.installmentId &&
+        t.transactionDate.toISOString().split("T")[0] > today,
+      fixed_expense_occurrence_id: t.fixedExpenseOccurrence
+        ? Number(t.fixedExpenseOccurrence.occurrenceId)
+        : null,
+      fixed_expense_target_month: t.fixedExpenseOccurrence?.targetMonth
+        ? t.fixedExpenseOccurrence.targetMonth.toISOString().slice(0, 7)
+        : null,
       created_at: t.createdAt.toISOString(),
       updated_at: t.updatedAt.toISOString(),
       ...(t.installmentId ? { installment_id: Number(t.installmentId) } : {}),
