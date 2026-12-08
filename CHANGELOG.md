@@ -1,3 +1,10 @@
+# [1.59.0](https://github.com/kittysaemi/KittyWallet/compare/v1.58.0...v1.59.0) (2026-12-08)
+
+
+### Features
+
+* **transactions:** 나누기에서 카테고리 직접 입력 지원 ([#461](https://github.com/kittysaemi/KittyWallet/issues/461)) ([59e6141](https://github.com/kittysaemi/KittyWallet/commit/59e614169e5e6b7cca1c0b023df9ff00371635f7))
+
 # [1.58.0](https://github.com/kittysaemi/KittyWallet/compare/v1.57.0...v1.58.0) (2026-12-07)
 
 
