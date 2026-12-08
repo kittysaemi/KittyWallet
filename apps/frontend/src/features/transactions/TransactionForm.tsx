@@ -4,7 +4,7 @@ import { ChevronDown } from "lucide-react";
 import { z } from "zod";
 import { transactionApi } from "../../entities/transaction/api/transactionApi";
 import { invalidateTransactionRelatedQueries } from "../../entities/transaction/lib/invalidateTransactionQueries";
-import { invalidateTransactionCaches } from "../../pwa/cache/cacheInvalidation";
+import { invalidateCategoryCaches, invalidateTransactionCaches } from "../../pwa/cache/cacheInvalidation";
 import { addOfflineTransaction } from "../../pwa/indexed-db/repositories/offlineTransaction.repository";
 import { enqueueSyncItem } from "../../pwa/indexed-db/repositories/syncQueue.repository";
 import { usePwaStore } from "../../pwa/state/pwa.store";
@@ -35,7 +35,25 @@ import { getNextMonthNumber, getTodayInTimezone } from "../../shared/utils/date"
 import { STALE_TIME } from "../../shared/constants/queryConfig";
 import { KOREAN_TEXT_INPUT_PROPS } from "../../shared/constants/inputIme";
 import { useNumericFieldProps } from "../../shared/hooks/useNumericFieldProps";
-import { CLIENT_ERROR_CODES, formatSupportError, toSupportErrorMessage } from "../../shared/api/apiError";
+import {
+  CLIENT_ERROR_CODES,
+  formatSupportError,
+  getApiErrorCode,
+  toSupportErrorMessage
+} from "../../shared/api/apiError";
+import { PUBLIC_ERROR_CODES } from "../../../../../packages/shared-types/src/errorCodes";
+
+/** 직접 입력한 카테고리(아직 만들어지지 않음)를 가리키는 화면 전용 ID. 서버에는 category_name을 보낸다. */
+const TYPED_CATEGORY_ID = -1;
+const TYPED_ONLINE_ONLY_MESSAGE = "직접 입력한 카테고리는 온라인에서만 저장할 수 있습니다.";
+const HIDDEN_CATEGORY_SERVER_MESSAGE =
+  "숨김 상태인 카테고리와 같은 이름입니다. 카테고리 관리에서 표시를 켠 뒤 선택해 주세요.";
+
+function toSaveErrorMessage(error: unknown): string {
+  return getApiErrorCode(error) === PUBLIC_ERROR_CODES.categoryHidden
+    ? HIDDEN_CATEGORY_SERVER_MESSAGE
+    : toSupportErrorMessage(error);
+}
 
 function createSchema(today: string, skipFutureDateCheck = false) {
   const dateField = skipFutureDateCheck
@@ -47,7 +65,9 @@ function createSchema(today: string, skipFutureDateCheck = false) {
       transaction_type: z.enum(["INCOME", "EXPENSE"]),
       wallet_type: z.enum(["ACCOUNT", "CARD"]),
       wallet_id: z.number().min(1, "지갑을 선택해주세요."),
-      category_id: z.number().min(1, "카테고리를 선택해주세요."),
+      category_id: z
+        .number()
+        .refine((v) => v >= 1 || v === TYPED_CATEGORY_ID, "카테고리를 선택해주세요."),
       amount: z
         .number({ invalid_type_error: "금액을 입력해주세요." })
         .min(1, "금액은 1원 이상이어야 합니다."),
@@ -111,6 +131,8 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
     return "";
   });
   const [categoryId, setCategoryId] = React.useState<number>(initialData?.category_id ?? 0);
+  // 항목 1개를 직접 입력으로 확정한 이름(#461). categoryId가 TYPED_CATEGORY_ID일 때만 쓴다.
+  const [typedCategoryName, setTypedCategoryName] = React.useState<string>("");
   const [amountStr, setAmountStr] = React.useState<string>(
     initialData ? initialData.amount.toLocaleString("ko-KR") : ""
   );
@@ -166,6 +188,13 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
     queryKey: ["categories", "active"],
     queryFn: () => categoryApi.getCategories(true),
     staleTime: STALE_TIME.MEDIUM
+  });
+  // 직접 입력한 이름이 숨김 카테고리와 같은지 확인하기 위한 목록(#461).
+  const hiddenCategoriesQuery = useQuery({
+    queryKey: ["categories", "hidden"],
+    queryFn: () => categoryApi.getCategories(false),
+    staleTime: STALE_TIME.MEDIUM,
+    enabled: showSplitSheet
   });
   const networkStatus = usePwaStore((state) => state.networkStatus);
   const iconsQuery = useQuery({
@@ -224,30 +253,54 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
   }, [categoryOptions, initialData]);
 
   const categoryNameOf = React.useCallback(
-    (id: number) => splitCategoryOptions.find((option) => option.id === id)?.label ?? "카테고리",
-    [splitCategoryOptions]
+    (id: number) =>
+      id === TYPED_CATEGORY_ID
+        ? typedCategoryName
+        : (splitCategoryOptions.find((option) => option.id === id)?.label ?? "카테고리"),
+    [splitCategoryOptions, typedCategoryName]
   );
+
+  // 직접 입력해 둔 이름은 저장 전까지 카테고리 칸에 선택값으로 보여준다(아이콘은 저장 시 쓰는 점 세 개).
+  const categoryDropdownOptions: DropdownOption[] = React.useMemo(() => {
+    if (categoryId !== TYPED_CATEGORY_ID) return categoryOptions;
+    const typedIcon = iconsQuery.data?.data?.items.find((icon) => icon.provider_key === "ellipsis");
+    return [
+      ...categoryOptions,
+      { id: TYPED_CATEGORY_ID, label: typedCategoryName, iconId: typedIcon?.icon_id ?? 0 }
+    ];
+  }, [categoryId, categoryOptions, typedCategoryName, iconsQuery.data]);
+
+  // 직접 입력한 카테고리를 저장하면 새 카테고리가 생길 수 있으므로 카테고리 목록을 다시 불러온다.
+  function refreshCategories() {
+    const typed =
+      categoryId === TYPED_CATEGORY_ID || !!appliedSplit?.some((item) => item.newName !== undefined);
+    if (!typed) return;
+    void queryClient.invalidateQueries({ queryKey: ["categories"] });
+    void invalidateCategoryCaches();
+  }
 
   const createMutation = useMutation({
     mutationFn: transactionApi.createTransaction,
     onSuccess: (_result, variables) => {
+      refreshCategories();
       invalidateTransactionRelatedQueries(queryClient);
       void invalidateTransactionCaches();
       onCreated?.({ transaction_date: variables.transaction_date, amount: variables.amount, ...(variables.memo ? { memo: variables.memo } : {}) });
       onSuccess();
     },
-    onError: (error: unknown) => setApiError(toSupportErrorMessage(error))
+    onError: (error: unknown) => setApiError(toSaveErrorMessage(error))
   });
 
   const updateMutation = useMutation({
     mutationFn: (data: Parameters<typeof transactionApi.updateTransaction>[1]) =>
       transactionApi.updateTransaction(transactionId!, data),
     onSuccess: () => {
+      refreshCategories();
       invalidateTransactionRelatedQueries(queryClient);
       void invalidateTransactionCaches();
       onSuccess();
     },
-    onError: (error: unknown) => setApiError(toSupportErrorMessage(error))
+    onError: (error: unknown) => setApiError(toSaveErrorMessage(error))
   });
 
   const convertMutation = useMutation({
@@ -266,11 +319,12 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
       });
     },
     onSuccess: () => {
+      refreshCategories();
       invalidateTransactionRelatedQueries(queryClient);
       void invalidateTransactionCaches();
       onSuccess();
     },
-    onError: (error: unknown) => setApiError(toSupportErrorMessage(error))
+    onError: (error: unknown) => setApiError(toSaveErrorMessage(error))
   });
 
   // 할부 회차 수정(#461): 나눈 항목을 바꿨다면 재분류를 먼저 저장한 뒤 이자·메모를 저장한다.
@@ -302,11 +356,12 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
       }
     },
     onSuccess: () => {
+      refreshCategories();
       invalidateTransactionRelatedQueries(queryClient);
       void invalidateTransactionCaches();
       onSuccess();
     },
-    onError: (error: unknown) => setApiError(toSupportErrorMessage(error))
+    onError: (error: unknown) => setApiError(toSaveErrorMessage(error))
   });
 
   const mutation = isEditMode ? updateMutation : createMutation;
@@ -330,6 +385,8 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
 
   function handleTxTypeChange(type: "INCOME" | "EXPENSE") {
     setTxType(type);
+    // 직접 입력 카테고리는 카드 지출에서만 쓸 수 있다.
+    if (type === "INCOME" && categoryId === TYPED_CATEGORY_ID) setCategoryId(0);
     if (type === "INCOME" && walletType === "CARD") {
       setWalletId(0);
       setWalletKey("");
@@ -363,11 +420,16 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
     if (walletType === "CARD" && newWalletType === "ACCOUNT") {
       setInstallmentMonthsStr("");
     }
+    if (newWalletType === "ACCOUNT" && categoryId === TYPED_CATEGORY_ID) setCategoryId(0);
     setWalletKey(key);
     setWalletId(numericId);
     setWalletType(newWalletType);
     setErrors((e) => ({ ...e, wallet_id: "", wallet_type: "" }));
   }
+
+  const hasCategory = categoryId > 0 || categoryId === TYPED_CATEGORY_ID;
+  // 나누지 않은 결제의 카테고리가 직접 입력인 상태
+  const typedSingle = !appliedSplit && categoryId === TYPED_CATEGORY_ID;
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -393,7 +455,7 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
           setErrors({ category_id: SPLIT_SUM_MISMATCH_MESSAGE });
           return;
         }
-        if (!appliedSplit && categoryId <= 0) {
+        if (!appliedSplit && !hasCategory) {
           setErrors({ category_id: "나누기를 해제하려면 적용할 카테고리를 선택해주세요." });
           return;
         }
@@ -404,7 +466,10 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
                 allocations: itemsToAllocationInputs(appliedSplit),
                 ...(appliedDisplayName ? { split_display_name: appliedDisplayName } : {})
               }
-            : { allocations: null, category_id: categoryId },
+            : {
+                allocations: null,
+                ...(typedSingle ? { category_name: typedCategoryName } : { category_id: categoryId })
+              },
           interest: interestAmount,
           memo: memo || undefined
         });
@@ -471,6 +536,17 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
       setApiError(SPLIT_ONLINE_ONLY_MESSAGE);
       return;
     }
+    if (!navigator.onLine && typedSingle) {
+      setApiError(TYPED_ONLINE_ONLY_MESSAGE);
+      return;
+    }
+    // 직접 입력 카테고리(#461)는 category_id 대신 category_name을 보낸다. 나눈 결제는 항목에 담겨 있다.
+    const categoryPayload: { category_id?: number; category_name?: string } =
+      parsed.data.category_id !== TYPED_CATEGORY_ID
+        ? { category_id: parsed.data.category_id }
+        : appliedSplit
+          ? {}
+          : { category_name: typedCategoryName };
     // 나눠 등록 요청 필드(#461). 나눈 입력이 있으면 항목 전체를 보내고, 저장된 나눔을 해제했으면 null을 보낸다.
     // 표시 이름은 allocations 배열과 함께만 보낸다(해제 시 서버가 삭제).
     const splitPayload: {
@@ -528,9 +604,10 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
       if (convertMonths && convertMonths >= 2) {
         convertMutation.mutate({
           months: convertMonths,
-          splitUpdate: splitUnchanged
-            ? undefined
-            : { category_id: parsed.data.category_id, ...splitPayload, timezone }
+          splitUpdate:
+            splitUnchanged && !typedSingle
+              ? undefined
+              : { ...categoryPayload, ...splitPayload, timezone }
         });
         return;
       }
@@ -538,7 +615,7 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
         transaction_type: parsed.data.transaction_type,
         wallet_type: parsed.data.wallet_type,
         wallet_id: parsed.data.wallet_id,
-        category_id: parsed.data.category_id,
+        ...categoryPayload,
         amount: parsed.data.amount,
         memo: parsed.data.memo ?? null,
         transaction_date: parsed.data.transaction_date,
@@ -547,8 +624,10 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
         timezone
       });
     } else {
+      const { category_id: _selectedCategoryId, ...createData } = parsed.data;
       createMutation.mutate({
-        ...parsed.data,
+        ...createData,
+        ...categoryPayload,
         timezone,
         ...installmentPayload,
         ...nextMonthCashPayload,
@@ -621,14 +700,23 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
 
   // 필수 필드가 모두 채워지고 잔액 문제가 없을 때만 제출 가능
   const canSubmit = isInstallmentTx
-    ? !isSaving && !splitSumMismatch && !splitOnlineBlocked && (!installmentReleased || categoryId > 0)
+    ? !isSaving &&
+      !splitSumMismatch &&
+      !splitOnlineBlocked &&
+      !(typedSingle && !online) &&
+      (!installmentReleased || hasCategory)
     : !isSaving &&
       !insufficientBalance &&
       !splitSumMismatch &&
       !splitOnlineBlocked &&
+      !(typedSingle && !online) &&
       walletId > 0 &&
-      categoryId > 0 &&
+      hasCategory &&
       !!amountStr;
+
+  const hiddenCategoryNames = (hiddenCategoriesQuery.data?.data?.items ?? []).map(
+    (category) => category.category_name
+  );
 
   function openSplitSheet() {
     setSplitSheetError("");
@@ -637,6 +725,15 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
       return;
     }
     setShowSplitSheet(true);
+  }
+
+  function selectItemCategory(item: SplitItem) {
+    if (item.newName === undefined) {
+      setCategoryId(item.categoryId);
+      return;
+    }
+    setTypedCategoryName(item.newName);
+    setCategoryId(TYPED_CATEGORY_ID);
   }
 
   function confirmSplit(items: SplitItem[], displayName: string) {
@@ -649,11 +746,11 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
       // 항목이 1개면 나눈 것이 아니라 단일 카테고리 선택과 같다.
       setAppliedSplit(null);
       setAppliedDisplayName(null);
-      setCategoryId(items[0].categoryId);
+      selectItemCategory(items[0]);
     } else {
       setAppliedSplit(items);
       setAppliedDisplayName(displayName);
-      setCategoryId(pickRepresentativeItem(items).categoryId);
+      selectItemCategory(pickRepresentativeItem(items));
     }
     setErrors((e) => ({ ...e, category_id: "", amount: "" }));
     setShowSplitSheet(false);
@@ -907,7 +1004,7 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
               </div>
             ) : (
               <IconDropdown
-                options={categoryOptions}
+                options={categoryDropdownOptions}
                 value={categoryId || undefined}
                 placeholder={categoriesQuery.isLoading ? "불러오는 중..." : "카테고리 선택"}
                 onChange={(opt) => {
@@ -938,6 +1035,9 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
         )}
         {splitOnlineBlocked && (
           <p className="text-xs text-[var(--color-text-secondary)]">{SPLIT_ONLINE_ONLY_MESSAGE}</p>
+        )}
+        {typedSingle && !online && (
+          <p className="text-xs text-[var(--color-text-secondary)]">{TYPED_ONLINE_ONLY_MESSAGE}</p>
         )}
       </div>
 
@@ -996,8 +1096,10 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
         totalAmount={splitTotal}
         categoryOptions={splitCategoryOptions}
         appliedItems={appliedSplit}
-        firstRowCategoryId={categoryId}
-        displayNameDefault={categoryId > 0 ? categoryNameOf(categoryId) : FALLBACK_SPLIT_DISPLAY_NAME}
+        firstRowCategoryId={categoryId > 0 ? categoryId : 0}
+        firstRowNewName={typedSingle ? typedCategoryName : undefined}
+        hiddenCategoryNames={hiddenCategoryNames}
+        displayNameDefault={hasCategory ? categoryNameOf(categoryId) : FALLBACK_SPLIT_DISPLAY_NAME}
         appliedDisplayName={appliedDisplayName}
         canRelease={!!appliedSplit}
         errorMessage={splitSheetError}

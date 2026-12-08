@@ -75,7 +75,9 @@ export interface TransactionAllocation {
 
 /** 나눠 등록 항목 요청(#461). 배열 순서가 표시 순서이다. */
 export interface AllocationInput {
-  category_id: number;
+  /** category_name(직접 입력)과 둘 중 하나만 보낸다. */
+  category_id?: number;
+  category_name?: string;
   amount: number;
   item_name?: string;
 }
@@ -99,6 +101,8 @@ export interface CreateTransactionRequest {
   wallet_id: number;
   /** allocations를 보내면 선택 사항이며 서버가 대표 카테고리를 정한다. */
   category_id?: number;
+  /** 직접 입력 카테고리명(#461). category_id 대신 보낸다. */
+  category_name?: string;
   transaction_type: "INCOME" | "EXPENSE";
   amount: number;
   memo?: string;
@@ -127,6 +131,8 @@ export interface UpdateTransactionRequest {
   wallet_type?: "ACCOUNT" | "CARD";
   wallet_id?: number;
   category_id?: number;
+  /** 직접 입력 카테고리명(#461). category_id 대신 보낸다. */
+  category_name?: string;
   transaction_type?: "INCOME" | "EXPENSE";
   amount?: number;
   interest?: number;
@@ -159,6 +165,8 @@ export interface UpdateTransactionResult {
 export interface ReclassifyInstallmentRequest {
   allocations: AllocationInput[] | null;
   category_id?: number;
+  /** 직접 입력 카테고리명(#461). category_id 대신 보낸다. */
+  category_name?: string;
   /** 나눈 할부 표시 이름(#461). 나눔 해제 시 서버가 삭제한다. */
   split_display_name?: string;
 }
