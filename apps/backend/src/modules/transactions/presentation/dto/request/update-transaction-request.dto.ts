@@ -16,6 +16,10 @@ export class UpdateTransactionRequestDto {
   @Min(1)
   category_id?: number;
 
+  // 직접 입력 카테고리명(#461). category_id 대신 보낸다. 값 검증(1~15자)은 서비스가 처리한다.
+  @IsOptional()
+  category_name?: unknown;
+
   @IsOptional()
   @IsIn(["INCOME", "EXPENSE"])
   transaction_type?: string;

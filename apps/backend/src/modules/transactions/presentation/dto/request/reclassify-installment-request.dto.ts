@@ -12,6 +12,10 @@ export class ReclassifyInstallmentRequestDto {
   @Min(1)
   category_id?: number;
 
+  // 직접 입력 카테고리명(#461). 나눔 해제에서 category_id 대신 보낸다.
+  @IsOptional()
+  category_name?: unknown;
+
   // 나눈 할부 표시 이름(#461). 60자 초과 등 값 검증은 서비스가 TX_011로 처리한다. null·미전달이면 표시 이름 없음.
   @IsOptional()
   split_display_name?: unknown;

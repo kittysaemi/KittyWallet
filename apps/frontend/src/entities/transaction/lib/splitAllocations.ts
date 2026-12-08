@@ -5,6 +5,9 @@ import type { AllocationInput, TransactionAllocation } from "../model/transactio
  * 항목 편집 창의 입력 행(SplitDraftRow)과 확정된 항목(SplitItem)을 구분한다.
  */
 
+/** 직접 입력 카테고리명 최대 길이(카테고리정책 9). */
+export const MAX_TYPED_CATEGORY_NAME_LENGTH = 15;
+
 /** 품목명 최대 길이(거래정책 8.5.2). 서버는 초과 시 TX_011이다. */
 export const MAX_SPLIT_ITEM_NAME_LENGTH = 60;
 
@@ -13,13 +16,18 @@ export interface SplitDraftRow {
   key: string;
   /** 0이면 카테고리를 아직 고르지 않은 상태 */
   categoryId: number;
+  /** 값이 있으면(빈 문자열 포함) `직접 입력`을 고른 행이다. */
+  newName?: string;
   amountStr: string;
   itemName: string;
 }
 
 /** 확인으로 확정된 항목. 배열 순서가 항목 표시 순서이다. */
 export interface SplitItem {
+  /** 직접 입력 항목은 0이다. */
   categoryId: number;
+  /** 직접 입력한 카테고리명. 저장할 때 카테고리가 만들어진다. */
+  newName?: string;
   amount: number;
   itemName: string;
 }
@@ -53,7 +61,9 @@ export function evaluateDraftRows(rows: SplitDraftRow[], total: number): SplitRo
   const sum = sumDraftRows(rows);
   const remaining = total - sum;
   const everyRowFilled = rows.every(
-    (row) => row.categoryId > 0 && parseSplitAmount(row.amountStr) >= 1
+    (row) =>
+      (row.newName === undefined ? row.categoryId > 0 : row.newName.trim().length > 0) &&
+      parseSplitAmount(row.amountStr) >= 1
   );
   return {
     sum,
@@ -64,7 +74,9 @@ export function evaluateDraftRows(rows: SplitDraftRow[], total: number): SplitRo
 
 export function draftRowsToItems(rows: SplitDraftRow[]): SplitItem[] {
   return rows.map((row) => ({
-    categoryId: row.categoryId,
+    ...(row.newName === undefined
+      ? { categoryId: row.categoryId }
+      : { categoryId: 0, newName: row.newName.trim() }),
     amount: parseSplitAmount(row.amountStr),
     itemName: row.itemName.trim()
   }));
@@ -80,6 +92,7 @@ export function itemsToDraftRows(items: SplitItem[]): SplitDraftRow[] {
   return items.map((item) => ({
     key: nextDraftKey(),
     categoryId: item.categoryId,
+    ...(item.newName === undefined ? {} : { newName: item.newName }),
     amountStr: formatSplitAmount(item.amount),
     itemName: item.itemName
   }));
@@ -136,7 +149,9 @@ export function categoryDisplayName(tx: {
 
 export function itemsToAllocationInputs(items: SplitItem[]): AllocationInput[] {
   return items.map((item) => ({
-    category_id: item.categoryId,
+    ...(item.newName === undefined
+      ? { category_id: item.categoryId }
+      : { category_name: item.newName }),
     amount: item.amount,
     ...(item.itemName ? { item_name: item.itemName } : {})
   }));
@@ -159,6 +174,7 @@ export function isSameSplit(a: SplitItem[] | null, b: SplitItem[] | null): boole
     a.every(
       (item, index) =>
         item.categoryId === b[index].categoryId &&
+        item.newName === b[index].newName &&
         item.amount === b[index].amount &&
         item.itemName === b[index].itemName
     )

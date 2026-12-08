@@ -16,7 +16,8 @@ const defaultIcons = [
   "repeat",
   "circle-dollar-sign",
   "banknote-arrow-up",
-  "sandwich"
+  "sandwich",
+  "ellipsis"
 ];
 
 const toIconCode = (providerKey) => `icon-${providerKey}`;

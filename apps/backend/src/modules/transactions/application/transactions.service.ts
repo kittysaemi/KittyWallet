@@ -11,6 +11,12 @@ import {
   normalizeSplitDisplayName,
   pickRepresentativeCategoryId
 } from "../domain/allocation.policy";
+import {
+  hiddenCategoryNameError,
+  NewCategoryPlan,
+  normalizeTypedCategoryName,
+  TYPED_CATEGORY_ICON_PROVIDER_KEY
+} from "../domain/typed-category.policy";
 import { BalanceViolationError, TransferGroupMismatchError } from "../domain/errors";
 import { assertSplitEligible } from "../domain/split-eligibility.policy";
 import {
@@ -48,6 +54,8 @@ interface UpdateTransactionCommand {
   walletType?: string;
   walletId?: number;
   categoryId?: number;
+  /** 직접 입력 카테고리명(#461) 요청 원본. categoryId 대신 보내며 카드 지출에서만 허용한다. */
+  categoryName?: unknown;
   transactionType?: string;
   amount?: number;
   memo?: string | null;
@@ -91,6 +99,8 @@ interface CreateTransactionCommand {
   walletId: bigint;
   /** allocations가 없으면 필수. allocations가 있으면 무시하고 대표 카테고리를 쓴다(#461). */
   categoryId?: bigint;
+  /** 직접 입력 카테고리명(#461) 요청 원본. categoryId 대신 보내며 카드 지출에서만 허용한다. */
+  categoryName?: unknown;
   transactionType: "INCOME" | "EXPENSE";
   amount: number;
   memo?: string;
@@ -114,6 +124,8 @@ interface ReclassifyInstallmentCommand {
   allocations: unknown[] | null;
   /** 나눔 해제 시 적용할 단일 카테고리 */
   categoryId?: number;
+  /** 직접 입력 카테고리명(#461) 요청 원본. categoryId 대신 보내며 카드 지출에서만 허용한다. */
+  categoryName?: unknown;
   /** 나눈 할부 표시 이름(#461) 요청 원본. 배열 교체 때만 저장한다. */
   splitDisplayName?: unknown;
 }
@@ -290,6 +302,7 @@ export class TransactionsService {
       command.walletType !== undefined ||
       command.walletId !== undefined ||
       command.categoryId !== undefined ||
+      command.categoryName !== undefined ||
       command.transactionType !== undefined ||
       command.amount !== undefined ||
       command.memo !== undefined ||
@@ -457,18 +470,26 @@ export class TransactionsService {
 
     let updated;
     try {
-      updated = split.allocationChange
+      updated = split.newCategories
         ? await this.transactionsRepository.updateWithBalances(
             command.transactionId,
             updateData,
             balanceChanges,
-            split.allocationChange
+            split.allocationChange,
+            split.newCategories
           )
-        : await this.transactionsRepository.updateWithBalances(
-            command.transactionId,
-            updateData,
-            balanceChanges
-          );
+        : split.allocationChange
+          ? await this.transactionsRepository.updateWithBalances(
+              command.transactionId,
+              updateData,
+              balanceChanges,
+              split.allocationChange
+            )
+          : await this.transactionsRepository.updateWithBalances(
+              command.transactionId,
+              updateData,
+              balanceChanges
+            );
     } catch (err) {
       if (err instanceof BalanceViolationError) {
         throw new AppException("ACCOUNT_004", err.message, HttpStatus.BAD_REQUEST);
@@ -506,15 +527,32 @@ export class TransactionsService {
     /** undefined는 기존 값 유지, null은 삭제(나눔 해제·이름 없음) */
     splitDisplayName?: string | null;
     allocationChange?: AllocationChange;
+    newCategories?: NewCategoryPlan;
   }> {
     const isInstallmentRound = existing.installmentId !== null;
+
+    // 직접 입력 카테고리(#461). allocations 배열이 있으면 항목의 값을 쓰므로 무시한다.
+    let categoryId = command.categoryId !== undefined ? BigInt(command.categoryId) : undefined;
+    let newCategories: NewCategoryPlan | undefined;
+    if (command.categoryName !== undefined && !Array.isArray(command.allocations)) {
+      const typed = await this.resolveSingleTypedCategory(
+        command.userId,
+        command.categoryName,
+        command.categoryId,
+        effWalletType,
+        effTransactionType,
+        isInstallmentRound
+      );
+      categoryId = typed.categoryId;
+      newCategories = typed.newCategories;
+    }
 
     if (command.allocations === null) {
       if (isInstallmentRound) {
         // 할부는 할부 재분류 API로만 나눈다(회차 개별 지정 불가).
         this.assertSplitTarget(existing, effWalletType, effTransactionType, false, true);
       }
-      if (command.categoryId === undefined) {
+      if (categoryId === undefined) {
         throw new AppException(
           "VALIDATION_001",
           "나눔을 해제하려면 적용할 카테고리가 필요합니다.",
@@ -522,7 +560,8 @@ export class TransactionsService {
         );
       }
       return {
-        categoryId: BigInt(command.categoryId),
+        categoryId,
+        ...(newCategories ? { newCategories } : {}),
         ...(existing.categorySplitYn
           ? {
               categorySplitYn: false,
@@ -562,7 +601,8 @@ export class TransactionsService {
         categoryId: prepared.representativeCategoryId,
         categorySplitYn: true,
         splitDisplayName,
-        allocationChange: { userId: command.userId, items: prepared.items }
+        allocationChange: { userId: command.userId, items: prepared.items },
+        ...(prepared.newCategories ? { newCategories: prepared.newCategories } : {})
       };
     }
 
@@ -576,7 +616,7 @@ export class TransactionsService {
           HttpStatus.BAD_REQUEST
         );
       }
-      if (command.categoryId !== undefined && BigInt(command.categoryId) !== existing.categoryId) {
+      if (categoryId !== undefined && categoryId !== existing.categoryId) {
         throw new AppException(
           "TX_012",
           "나눈 결제의 카테고리는 나눔을 해제하거나 항목을 교체해서 바꿔야 합니다.",
@@ -586,7 +626,8 @@ export class TransactionsService {
     }
 
     return {
-      ...(command.categoryId !== undefined ? { categoryId: BigInt(command.categoryId) } : {})
+      ...(categoryId !== undefined ? { categoryId } : {}),
+      ...(newCategories ? { newCategories } : {})
     };
   }
 
@@ -618,15 +659,23 @@ export class TransactionsService {
     userId: bigint,
     total: number,
     existingCategoryIds: Set<string> = new Set()
-  ): Promise<{ items: AllocationInput[]; representativeCategoryId: bigint }> {
-    const items = normalizeAllocations(raw);
-    const categoryIds = Array.from(new Set(items.map((item) => item.categoryId.toString()))).map(
-      (id) => BigInt(id)
-    );
-    const categories = await this.transactionsRepository.findAllocationCategories(
-      categoryIds,
-      userId
-    );
+  ): Promise<{
+    items: AllocationInput[];
+    representativeCategoryId: bigint;
+    newCategories?: NewCategoryPlan;
+  }> {
+    const normalized = normalizeAllocations(raw);
+    const categoryIds = Array.from(
+      new Set(
+        normalized
+          .filter((item) => item.categoryName === undefined)
+          .map((item) => item.categoryId.toString())
+      )
+    ).map((id) => BigInt(id));
+    const categories =
+      categoryIds.length > 0
+        ? await this.transactionsRepository.findAllocationCategories(categoryIds, userId)
+        : [];
     const categoryMap = new Map(categories.map((c) => [c.categoryId.toString(), c]));
     for (const categoryId of categoryIds) {
       const category = categoryMap.get(categoryId.toString());
@@ -641,8 +690,96 @@ export class TransactionsService {
         );
       }
     }
-    assertAllocationSum(items, total);
-    return { items, representativeCategoryId: pickRepresentativeCategoryId(items) };
+    assertAllocationSum(normalized, total);
+
+    const typedNames = normalized.flatMap((item) =>
+      item.categoryName === undefined ? [] : [item.categoryName]
+    );
+    if (typedNames.length === 0) {
+      return {
+        items: normalized,
+        representativeCategoryId: pickRepresentativeCategoryId(normalized)
+      };
+    }
+    const typed = await this.resolveTypedCategories(userId, typedNames);
+    const items = normalized.map(({ categoryName, ...item }) =>
+      categoryName === undefined
+        ? item
+        : { ...item, categoryId: typed.idByName.get(categoryName) as bigint }
+    );
+    return {
+      items,
+      representativeCategoryId: pickRepresentativeCategoryId(items),
+      ...(typed.newCategories ? { newCategories: typed.newCategories } : {})
+    };
+  }
+
+  /**
+   * 직접 입력 카테고리명(#461)을 해석한다. 같은 이름의 표시 중 카테고리는 재사용하고, 숨김 이름이면
+   * CATEGORY_004, 없으면 저장 트랜잭션에서 만들 목록에 넣는다(같은 이름은 1개). 여기서는 쓰지 않는다.
+   */
+  private async resolveTypedCategories(
+    userId: bigint,
+    names: string[]
+  ): Promise<{ idByName: Map<string, bigint>; newCategories?: NewCategoryPlan }> {
+    const unique = Array.from(new Set(names));
+    const matches = await this.transactionsRepository.findCategoriesByNames(unique, userId);
+    const idByName = new Map<string, bigint>();
+    const entries: NewCategoryPlan["entries"] = [];
+    for (const name of unique) {
+      const sameName = matches.filter((category) => category.categoryName === name);
+      const visible = sameName.find((category) => category.show);
+      if (visible) {
+        idByName.set(name, visible.categoryId);
+        continue;
+      }
+      if (sameName.length > 0) {
+        throw hiddenCategoryNameError(name);
+      }
+      const tempId = BigInt(-(entries.length + 1));
+      entries.push({ tempId, name });
+      idByName.set(name, tempId);
+    }
+    if (entries.length === 0) return { idByName };
+
+    const iconId = await this.transactionsRepository.findDefaultIconId(
+      TYPED_CATEGORY_ICON_PROVIDER_KEY
+    );
+    if (iconId === null) {
+      throw new AppException("ICON_002", "아이콘을 찾을 수 없습니다.", HttpStatus.NOT_FOUND);
+    }
+    return { idByName, newCategories: { userId, iconId, entries } };
+  }
+
+  /** 항목 1개(단일 카테고리) 결제의 직접 입력 카테고리명(#461). 카드 지출에서만 허용한다. */
+  private async resolveSingleTypedCategory(
+    userId: bigint,
+    rawName: unknown,
+    categoryId: unknown,
+    walletType: "ACCOUNT" | "CARD",
+    transactionType: "INCOME" | "EXPENSE",
+    isInstallmentRound: boolean
+  ): Promise<{ categoryId: bigint; newCategories?: NewCategoryPlan }> {
+    if (categoryId !== undefined) {
+      throw new AppException(
+        "VALIDATION_001",
+        "카테고리는 선택과 직접 입력 중 하나만 보내야 합니다.",
+        HttpStatus.BAD_REQUEST
+      );
+    }
+    if (walletType !== "CARD" || transactionType !== "EXPENSE" || isInstallmentRound) {
+      throw new AppException(
+        "TX_012",
+        "카테고리 직접 입력은 카드 지출에서만 할 수 있습니다.",
+        HttpStatus.BAD_REQUEST
+      );
+    }
+    const name = normalizeTypedCategoryName(rawName, "VALIDATION_001");
+    const typed = await this.resolveTypedCategories(userId, [name]);
+    return {
+      categoryId: typed.idByName.get(name) as bigint,
+      ...(typed.newCategories ? { newCategories: typed.newCategories } : {})
+    };
   }
 
   async deleteTransaction(transactionId: bigint, userId: bigint): Promise<DeleteTransactionResult> {
@@ -882,30 +1019,50 @@ export class TransactionsService {
     }
 
     if (command.allocations === null) {
-      if (command.categoryId === undefined) {
-        throw new AppException(
-          "VALIDATION_001",
-          "나눔을 해제하려면 적용할 카테고리가 필요합니다.",
-          HttpStatus.BAD_REQUEST
+      let released: Awaited<ReturnType<TransactionsRepository["replaceInstallmentAllocations"]>>;
+      if (command.categoryName !== undefined) {
+        const typed = await this.resolveSingleTypedCategory(
+          command.userId,
+          command.categoryName,
+          command.categoryId,
+          "CARD",
+          "EXPENSE",
+          false
+        );
+        released = await this.transactionsRepository.replaceInstallmentAllocations(
+          command.installmentId,
+          command.userId,
+          typed.categoryId,
+          null,
+          null,
+          typed.newCategories
+        );
+      } else {
+        if (command.categoryId === undefined) {
+          throw new AppException(
+            "VALIDATION_001",
+            "나눔을 해제하려면 적용할 카테고리가 필요합니다.",
+            HttpStatus.BAD_REQUEST
+          );
+        }
+        const category = await this.transactionsRepository.findCategory(
+          BigInt(command.categoryId),
+          command.userId
+        );
+        if (!category) {
+          throw new AppException(
+            "CATEGORY_002",
+            "카테고리를 찾을 수 없습니다.",
+            HttpStatus.NOT_FOUND
+          );
+        }
+        released = await this.transactionsRepository.replaceInstallmentAllocations(
+          command.installmentId,
+          command.userId,
+          BigInt(command.categoryId),
+          null
         );
       }
-      const category = await this.transactionsRepository.findCategory(
-        BigInt(command.categoryId),
-        command.userId
-      );
-      if (!category) {
-        throw new AppException(
-          "CATEGORY_002",
-          "카테고리를 찾을 수 없습니다.",
-          HttpStatus.NOT_FOUND
-        );
-      }
-      const released = await this.transactionsRepository.replaceInstallmentAllocations(
-        command.installmentId,
-        command.userId,
-        BigInt(command.categoryId),
-        null
-      );
       return {
         installment_id: Number(released.installmentId),
         category_split_yn: false,
@@ -945,7 +1102,8 @@ export class TransactionsService {
       command.userId,
       prepared.representativeCategoryId,
       prepared.items,
-      splitDisplayName
+      splitDisplayName,
+      ...(prepared.newCategories ? [prepared.newCategories] : [])
     );
     const records = await this.transactionsRepository.findInstallmentAllocations(
       command.installmentId,
@@ -1109,6 +1267,7 @@ export class TransactionsService {
     let allocationItems: AllocationInput[] | undefined;
     // 표시 이름은 allocations와 함께일 때만 저장한다(없이 보내면 무시). 값 검증(60자)은 쓰기 전에 TX_011로 처리한다.
     let splitDisplayName: string | null = null;
+    let newCategories: NewCategoryPlan | undefined;
     if (command.allocations !== undefined) {
       assertSplitEligible({
         walletType: command.walletType,
@@ -1125,7 +1284,19 @@ export class TransactionsService {
       );
       allocationItems = prepared.items;
       categoryId = prepared.representativeCategoryId;
+      newCategories = prepared.newCategories;
       splitDisplayName = normalizeSplitDisplayName(command.splitDisplayName);
+    } else if (command.categoryName !== undefined) {
+      const typed = await this.resolveSingleTypedCategory(
+        command.userId,
+        command.categoryName,
+        categoryId,
+        command.walletType,
+        command.transactionType,
+        false
+      );
+      categoryId = typed.categoryId;
+      newCategories = typed.newCategories;
     } else {
       if (categoryId === undefined) {
         throw new AppException(
@@ -1223,7 +1394,8 @@ export class TransactionsService {
         memo: command.memo,
         syncClientId: command.syncClientId ?? null,
         clientTempId: command.clientTempId ?? null,
-        ...(allocationItems ? { allocations: allocationItems, splitDisplayName } : {})
+        ...(allocationItems ? { allocations: allocationItems, splitDisplayName } : {}),
+        ...(newCategories ? { newCategories } : {})
       };
 
       const { installment, transactions } =
@@ -1263,7 +1435,8 @@ export class TransactionsService {
       syncedAt: now,
       syncClientId: command.syncClientId ?? null,
       clientTempId: command.clientTempId ?? null,
-      ...(allocationItems ? { allocations: allocationItems, splitDisplayName } : {})
+      ...(allocationItems ? { allocations: allocationItems, splitDisplayName } : {}),
+      ...(newCategories ? { newCategories } : {})
     });
 
     return {

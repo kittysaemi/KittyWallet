@@ -12,6 +12,7 @@ import {
 import { PrismaService } from "../../../database/prisma.service";
 import { AllocationInput } from "../domain/allocation.policy";
 import { BalanceViolationError } from "../domain/errors";
+import { NewCategoryPlan } from "../domain/typed-category.policy";
 
 export type TransactionWithCategory = Transaction & { category: Category };
 export type TransactionWithInstallment = Transaction & {
@@ -78,6 +79,8 @@ export interface CreateTransactionInput {
   allocations?: AllocationInput[];
   /** 나눈 결제 표시 이름(#461). allocations와 함께만 저장한다. */
   splitDisplayName?: string | null;
+  /** 직접 입력 카테고리(#461). 결제와 같은 트랜잭션에서 만들고 임시 ID를 바꿔 저장한다. */
+  newCategories?: NewCategoryPlan;
 }
 
 export interface CreateInstallmentInput {
@@ -94,6 +97,8 @@ export interface CreateInstallmentInput {
   allocations?: AllocationInput[];
   /** 나눈 할부 표시 이름(#461). allocations와 함께만 저장한다. */
   splitDisplayName?: string | null;
+  /** 직접 입력 카테고리(#461). 할부와 같은 트랜잭션에서 만든다. */
+  newCategories?: NewCategoryPlan;
   /** 일시불→할부 전환(#461)에서 할부 생성과 같은 트랜잭션으로 소프트 삭제할 원거래 ID. */
   replaceTransactionId?: bigint;
 }
@@ -131,6 +136,35 @@ function visibleUntilFilter(visibleUntil?: Date): Prisma.TransactionWhereInput |
   return visibleUntil
     ? { OR: [{ transactionDate: { lte: visibleUntil } }, { installmentId: { not: null } }] }
     : undefined;
+}
+
+/**
+ * 직접 입력 카테고리(#461)를 저장 트랜잭션 안에서 만들고, 임시 ID를 실제 ID로 바꾸는 함수를 돌려준다.
+ * 같은 이름이 이미 생겼으면(재시도 등) 새로 만들지 않고 그 카테고리를 쓴다.
+ */
+async function createPlannedCategories(
+  tx: Prisma.TransactionClient,
+  plan: NewCategoryPlan | undefined
+): Promise<(categoryId: bigint) => bigint> {
+  const created = new Map<bigint, bigint>();
+  for (const entry of plan?.entries ?? []) {
+    const existing = await tx.category.findFirst({
+      where: { userId: plan!.userId, categoryName: entry.name }
+    });
+    const category =
+      existing ??
+      (await tx.category.create({
+        data: {
+          user: { connect: { userId: plan!.userId } },
+          icon: { connect: { iconId: plan!.iconId } },
+          categoryName: entry.name,
+          show: true,
+          isDefault: false
+        }
+      }));
+    created.set(entry.tempId, category.categoryId);
+  }
+  return (categoryId) => created.get(categoryId) ?? categoryId;
 }
 
 @Injectable()
@@ -293,11 +327,13 @@ export class TransactionsRepository {
     now: Date
   ): Promise<{ installment: CardInstallment; transactions: Transaction[] }> {
     return this.prisma.$transaction(async (tx) => {
+      const resolveId = await createPlannedCategories(tx, installmentInput.newCategories);
+      const categoryId = resolveId(installmentInput.categoryId);
       const installment = await tx.cardInstallment.create({
         data: {
           user: { connect: { userId: installmentInput.userId } },
           card: { connect: { cardId: installmentInput.cardId } },
-          category: { connect: { categoryId: installmentInput.categoryId } },
+          category: { connect: { categoryId } },
           originalAmount: installmentInput.originalAmount,
           installmentMonths: installmentInput.installmentMonths,
           purchaseDate: installmentInput.purchaseDate,
@@ -311,7 +347,7 @@ export class TransactionsRepository {
                   createMany: {
                     data: installmentInput.allocations.map((item, index) => ({
                       userId: installmentInput.userId,
-                      categoryId: item.categoryId,
+                      categoryId: resolveId(item.categoryId),
                       amount: item.amount,
                       itemName: item.itemName,
                       sortOrder: index + 1
@@ -347,7 +383,7 @@ export class TransactionsRepository {
         const transaction = await tx.transaction.create({
           data: {
             user: { connect: { userId: installmentInput.userId } },
-            category: { connect: { categoryId: installmentInput.categoryId } },
+            category: { connect: { categoryId } },
             walletId: installmentInput.cardId,
             transactionType: "EXPENSE",
             walletType: "CARD",
@@ -495,6 +531,38 @@ export class TransactionsRepository {
     }));
   }
 
+  /** 직접 입력한 이름과 같은 카테고리(#461). 표시 여부는 findAllocationCategories와 같은 기준이다. */
+  async findCategoriesByNames(
+    names: string[],
+    userId: bigint
+  ): Promise<Array<{ categoryId: bigint; categoryName: string; show: boolean }>> {
+    const rows = await this.prisma.category.findMany({
+      where: { categoryName: { in: names }, OR: [{ isDefault: true }, { userId }] },
+      select: {
+        categoryId: true,
+        categoryName: true,
+        show: true,
+        isDefault: true,
+        categoryUserSettings: { where: { userId }, take: 1, select: { show: true } }
+      },
+      orderBy: { categoryId: "asc" }
+    });
+    return rows.map((row) => ({
+      categoryId: row.categoryId,
+      categoryName: row.categoryName,
+      show: row.isDefault ? (row.categoryUserSettings[0]?.show ?? row.show) : row.show
+    }));
+  }
+
+  async findDefaultIconId(providerKey: string): Promise<bigint | null> {
+    const icon = await this.prisma.icon.findFirst({
+      where: { isDefault: true, iconDictionary: { providerKey } },
+      select: { iconId: true },
+      orderBy: { iconId: "asc" }
+    });
+    return icon?.iconId ?? null;
+  }
+
   /** 소유자와 무관하게 삭제되지 않은 할부를 조회한다(타인 할부는 호출하는 쪽이 AUTH_009로 구분한다). */
   findInstallmentById(installmentId: bigint): Promise<CardInstallment | null> {
     return this.prisma.cardInstallment.findFirst({ where: { installmentId, deletedYn: false } });
@@ -522,18 +590,21 @@ export class TransactionsRepository {
     userId: bigint,
     categoryId: bigint,
     items: AllocationInput[] | null,
-    splitDisplayName: string | null = null
+    splitDisplayName: string | null = null,
+    newCategories?: NewCategoryPlan
   ): Promise<CardInstallment> {
     return this.prisma.$transaction(async (tx) => {
       // 같은 할부에 대한 동시 요청은 행 잠금으로 직렬 처리하고 마지막 저장을 반영한다.
       await tx.$queryRaw`SELECT installment_id FROM "CARD_INSTALLMENT" WHERE installment_id = ${installmentId} FOR UPDATE`;
       await tx.cardInstallmentItem.deleteMany({ where: { installmentId } });
+      const resolveId = await createPlannedCategories(tx, newCategories);
+      const representativeId = resolveId(categoryId);
       if (items) {
         await tx.cardInstallmentItem.createMany({
           data: items.map((item, index) => ({
             installmentId,
             userId,
-            categoryId: item.categoryId,
+            categoryId: resolveId(item.categoryId),
             amount: item.amount,
             itemName: item.itemName,
             sortOrder: index + 1
@@ -542,13 +613,13 @@ export class TransactionsRepository {
       }
       await tx.transaction.updateMany({
         where: { installmentId, deletedYn: false },
-        data: { categoryId }
+        data: { categoryId: representativeId }
       });
       return tx.cardInstallment.update({
         where: { installmentId },
         // 나눔 해제(items=null)이면 표시 이름도 삭제한다.
         data: {
-          categoryId,
+          categoryId: representativeId,
           categorySplitYn: items !== null,
           splitDisplayName: items !== null ? splitDisplayName : null
         }
@@ -588,8 +659,29 @@ export class TransactionsRepository {
   }
 
   create(input: CreateTransactionInput): Promise<Transaction> {
+    // 직접 입력 카테고리(#461)가 있으면 카테고리 생성과 결제 저장을 한 트랜잭션으로 묶는다.
+    if (input.newCategories) {
+      return this.prisma.$transaction(async (tx) => {
+        const resolveId = await createPlannedCategories(tx, input.newCategories);
+        return this.createRow(tx, {
+          ...input,
+          categoryId: resolveId(input.categoryId),
+          allocations: input.allocations?.map((item) => ({
+            ...item,
+            categoryId: resolveId(item.categoryId)
+          }))
+        });
+      });
+    }
+    return this.createRow(this.prisma, input);
+  }
+
+  private createRow(
+    client: Prisma.TransactionClient,
+    input: CreateTransactionInput
+  ): Promise<Transaction> {
     // 나눠 등록(#461): 중첩 쓰기는 Prisma가 하나의 트랜잭션으로 처리하므로 결제만 저장되는 상태가 생기지 않는다.
-    return this.prisma.transaction.create({
+    return client.transaction.create({
       data: {
         ...(input.allocations
           ? {
@@ -681,12 +773,21 @@ export class TransactionsRepository {
     transactionId: bigint,
     updateData: Prisma.TransactionUpdateInput,
     balanceChanges: Array<{ accountId: bigint; delta: number }>,
-    allocationChange?: AllocationChange
+    allocationChange?: AllocationChange,
+    newCategories?: NewCategoryPlan
   ): Promise<Transaction> {
     return this.prisma.$transaction(async (tx) => {
+      const resolveId = await createPlannedCategories(tx, newCategories);
+      const categoryRef = updateData.category?.connect?.categoryId;
       const transaction = await tx.transaction.update({
         where: { transactionId },
-        data: updateData
+        data:
+          newCategories && categoryRef !== undefined
+            ? {
+                ...updateData,
+                category: { connect: { categoryId: resolveId(BigInt(categoryRef)) } }
+              }
+            : updateData
       });
       // 나눠 등록 항목(#461)은 전체 교체한다. 결제와 항목은 한 트랜잭션으로 수정한다.
       if (allocationChange) {
@@ -696,7 +797,7 @@ export class TransactionsRepository {
             data: allocationChange.items.map((item, index) => ({
               transactionId,
               userId: allocationChange.userId,
-              categoryId: item.categoryId,
+              categoryId: resolveId(item.categoryId),
               amount: item.amount,
               itemName: item.itemName,
               sortOrder: index + 1

@@ -1,12 +1,16 @@
 import { HttpStatus } from "@nestjs/common";
 import { AppException } from "../../../common/exceptions/app.exception";
+import { normalizeTypedCategoryName } from "./typed-category.policy";
 
 /**
  * 카드 결제 나눠 등록(#461) 항목 입력 규칙. 거래 등록·수정, 할부 재분류가 모두 이 규칙을 쓴다.
  * (거래정책.md 8.5.2, 거래API.md "allocations 항목 정의", 오류코드정의.md TX_010·TX_011)
  */
 export interface AllocationInput {
+  /** 직접 입력 항목은 해석 전에는 0, 저장 트랜잭션에서 만들 항목은 음수 임시 ID이다. */
   categoryId: bigint;
+  /** 직접 입력한 카테고리명(해석 전). 서비스가 categoryId로 바꾼 뒤 제거한다. */
+  categoryName?: string;
   /** 양의 원화 정수 */
   amount: number;
   /** 품목명(선택). 입력하지 않았거나 공백뿐이면 null */
@@ -42,12 +46,25 @@ export function normalizeAllocations(raw: unknown): AllocationInput[] {
     if (entry === null || typeof entry !== "object") {
       throw invalidItem("나눠 등록 항목 형식이 올바르지 않습니다.");
     }
-    const { category_id: categoryId, amount, item_name: itemName } = entry as Record<
-      string,
-      unknown
-    >;
+    const {
+      category_id: categoryId,
+      category_name: categoryName,
+      amount,
+      item_name: itemName
+    } = entry as Record<string, unknown>;
 
-    if (typeof categoryId !== "number" || !Number.isSafeInteger(categoryId) || categoryId < 1) {
+    // category_id(선택)와 category_name(직접 입력)은 둘 중 하나만 보낸다.
+    let typedName: string | undefined;
+    if (categoryName !== undefined && categoryName !== null) {
+      if (categoryId !== undefined && categoryId !== null) {
+        throw invalidItem("항목의 카테고리는 선택과 직접 입력 중 하나만 보내야 합니다.");
+      }
+      typedName = normalizeTypedCategoryName(categoryName, "TX_011");
+    } else if (
+      typeof categoryId !== "number" ||
+      !Number.isSafeInteger(categoryId) ||
+      categoryId < 1
+    ) {
       throw invalidItem("항목의 카테고리를 선택해주세요.");
     }
     if (typeof amount !== "number" || !Number.isSafeInteger(amount) || amount < 1) {
@@ -65,7 +82,9 @@ export function normalizeAllocations(raw: unknown): AllocationInput[] {
       normalizedName = trimmed.length > 0 ? trimmed : null;
     }
 
-    return { categoryId: BigInt(categoryId), amount, itemName: normalizedName };
+    return typedName === undefined
+      ? { categoryId: BigInt(categoryId as number), amount, itemName: normalizedName }
+      : { categoryId: 0n, categoryName: typedName, amount, itemName: normalizedName };
   });
 }
 

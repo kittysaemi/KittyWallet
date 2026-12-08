@@ -3,6 +3,7 @@ import { Plus, Trash2, X } from "lucide-react";
 import {
   MAX_SPLIT_DISPLAY_NAME_LENGTH,
   MAX_SPLIT_ITEM_NAME_LENGTH,
+  MAX_TYPED_CATEGORY_NAME_LENGTH,
   draftRowsToItems,
   evaluateDraftRows,
   formatSplitAmount,
@@ -15,6 +16,13 @@ import {
 } from "../../entities/transaction/lib/splitAllocations";
 import { useNumericFieldProps } from "../../shared/hooks/useNumericFieldProps";
 import { KOREAN_TEXT_INPUT_PROPS } from "../../shared/constants/inputIme";
+
+/** 항목 카테고리 목록 맨 마지막의 `직접 입력` 선택값 */
+const TYPED_CATEGORY_OPTION = "__typed__";
+
+export function hiddenCategoryMessage(name: string): string {
+  return `'${name}' 카테고리는 숨김 상태입니다. 카테고리 관리에서 표시를 켠 뒤 선택해 주세요.`;
+}
 
 export interface SplitCategoryOption {
   id: number;
@@ -29,6 +37,10 @@ interface CategorySplitSheetProps {
   /** 이미 나눈 항목. 없으면 firstRowCategoryId와 전체 금액으로 첫 행을 채운다(화면정의: 첫 행 기본값). */
   appliedItems: SplitItem[] | null;
   firstRowCategoryId: number;
+  /** 단일 카테고리로 직접 입력해 둔 이름이 있으면 첫 행을 `직접 입력`으로 연다. */
+  firstRowNewName?: string;
+  /** 숨김 카테고리 이름. 직접 입력한 이름이 여기에 있으면 확인을 막는다. */
+  hiddenCategoryNames?: string[];
   /** 표시 이름 기본값: 나누기 버튼을 누르기 전에 선택한 카테고리 이름(없었으면 "카테고리"). 비우고 확인하면 이 값으로 채운다. */
   displayNameDefault: string;
   /** 이미 나눈 거래의 저장된(또는 입력한) 표시 이름. 없으면 기본값으로 채운다. */
@@ -53,6 +65,8 @@ export const CategorySplitSheet: React.FC<CategorySplitSheetProps> = ({
   categoryOptions,
   appliedItems,
   firstRowCategoryId,
+  firstRowNewName,
+  hiddenCategoryNames = [],
   displayNameDefault,
   appliedDisplayName,
   canRelease,
@@ -69,7 +83,8 @@ export const CategorySplitSheet: React.FC<CategorySplitSheetProps> = ({
       : [
           {
             key: nextDraftKey(),
-            categoryId: firstRowCategoryId,
+            categoryId: firstRowNewName === undefined ? firstRowCategoryId : 0,
+            ...(firstRowNewName === undefined ? {} : { newName: firstRowNewName }),
             amountStr: formatSplitAmount(totalAmount),
             itemName: ""
           }
@@ -81,8 +96,21 @@ export const CategorySplitSheet: React.FC<CategorySplitSheetProps> = ({
   );
 
   const status = evaluateDraftRows(rows, totalAmount);
+  const [nameError, setNameError] = React.useState("");
+
+  function handleConfirm() {
+    const hidden = rows
+      .map((row) => row.newName?.trim())
+      .find((name) => !!name && hiddenCategoryNames.includes(name));
+    if (hidden) {
+      setNameError(hiddenCategoryMessage(hidden));
+      return;
+    }
+    onConfirm(draftRowsToItems(rows), resolveSplitDisplayName(displayName, displayNameDefault));
+  }
 
   function updateRow(key: string, patch: Partial<SplitDraftRow>) {
+    setNameError("");
     setRows((current) => current.map((row) => (row.key === key ? { ...row, ...patch } : row)));
   }
 
@@ -167,9 +195,14 @@ export const CategorySplitSheet: React.FC<CategorySplitSheetProps> = ({
                 <div className="flex items-center gap-2">
                   <select
                     aria-label={`항목 ${index + 1} 카테고리`}
-                    value={row.categoryId || ""}
+                    value={row.newName === undefined ? row.categoryId || "" : TYPED_CATEGORY_OPTION}
                     onChange={(event) =>
-                      updateRow(row.key, { categoryId: Number(event.target.value) || 0 })
+                      updateRow(
+                        row.key,
+                        event.target.value === TYPED_CATEGORY_OPTION
+                          ? { categoryId: 0, newName: row.newName ?? "" }
+                          : { categoryId: Number(event.target.value) || 0, newName: undefined }
+                      )
                     }
                     className="min-h-11 min-w-0 flex-1 rounded-xl border border-[var(--color-border-primary)] bg-[var(--color-bg-input)] px-3 text-sm text-[var(--color-text-primary)] focus:border-[var(--color-primary)] focus:outline-none"
                   >
@@ -179,6 +212,7 @@ export const CategorySplitSheet: React.FC<CategorySplitSheetProps> = ({
                         {option.label}
                       </option>
                     ))}
+                    <option value={TYPED_CATEGORY_OPTION}>직접 입력</option>
                   </select>
                   <input
                     type="text"
@@ -206,6 +240,20 @@ export const CategorySplitSheet: React.FC<CategorySplitSheetProps> = ({
                     <Trash2 size={18} aria-hidden="true" />
                   </button>
                 </div>
+                {row.newName !== undefined && (
+                  <input
+                    type="text"
+                    aria-label={`항목 ${index + 1} 카테고리명`}
+                    placeholder={`카테고리명 (최대 ${MAX_TYPED_CATEGORY_NAME_LENGTH}자)`}
+                    maxLength={MAX_TYPED_CATEGORY_NAME_LENGTH}
+                    value={row.newName}
+                    onChange={(event) => updateRow(row.key, { newName: event.target.value })}
+                    autoComplete="off"
+                    autoFocus={row.newName === ""}
+                    className="mt-2 min-h-11 w-full rounded-xl border border-[var(--color-primary)] bg-[var(--color-bg-input)] px-3 text-sm text-[var(--color-text-primary)] focus:outline-none"
+                    {...KOREAN_TEXT_INPUT_PROPS}
+                  />
+                )}
                 <input
                   type="text"
                   aria-label={`항목 ${index + 1} 품목명`}
@@ -249,6 +297,15 @@ export const CategorySplitSheet: React.FC<CategorySplitSheetProps> = ({
             </div>
           </div>
 
+          {nameError && (
+            <p
+              role="alert"
+              className="mt-3 rounded-xl border border-[var(--color-danger)] bg-[var(--color-danger-soft)] px-3 py-2 text-sm text-[var(--color-danger)]"
+            >
+              {nameError}
+            </p>
+          )}
+
           {errorMessage && (
             <p
               role="alert"
@@ -263,9 +320,7 @@ export const CategorySplitSheet: React.FC<CategorySplitSheetProps> = ({
           <button
             type="button"
             disabled={!status.canConfirm || isSaving}
-            onClick={() =>
-              onConfirm(draftRowsToItems(rows), resolveSplitDisplayName(displayName, displayNameDefault))
-            }
+            onClick={handleConfirm}
             className="min-h-11 rounded-xl bg-[var(--color-primary)] px-4 text-sm font-semibold text-[var(--color-text-primary)] transition hover:bg-[var(--color-primary-hover)] disabled:cursor-not-allowed disabled:opacity-50"
           >
             {isSaving ? "저장 중..." : "확인"}

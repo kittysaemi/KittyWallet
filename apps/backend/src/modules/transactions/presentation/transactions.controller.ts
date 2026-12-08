@@ -85,6 +85,7 @@ export class TransactionsController {
       userId: BigInt(user.sub),
       allocations: dto.allocations,
       categoryId: dto.category_id,
+      categoryName: dto.category_name,
       splitDisplayName: dto.split_display_name
     });
   }
@@ -106,6 +107,7 @@ export class TransactionsController {
       walletType: dto.wallet_type,
       walletId: dto.wallet_id,
       categoryId: dto.category_id,
+      categoryName: dto.category_name,
       transactionType: dto.transaction_type,
       amount: dto.amount,
       memo: dto.memo,
@@ -146,6 +148,7 @@ export class TransactionsController {
       walletType: dto.wallet_type,
       walletId: BigInt(dto.wallet_id),
       categoryId: dto.category_id !== undefined ? BigInt(dto.category_id) : undefined,
+      categoryName: dto.category_name,
       transactionType: dto.transaction_type,
       amount: dto.amount,
       memo: dto.memo,

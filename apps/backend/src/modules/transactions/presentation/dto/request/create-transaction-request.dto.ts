@@ -29,10 +29,17 @@ export class CreateTransactionRequestDto {
   wallet_id!: number;
 
   // 나눠 등록(allocations, #461)을 보내면 category_id는 선택이며 무시한다(서버가 대표 카테고리를 정한다).
-  @ValidateIf((o: CreateTransactionRequestDto) => o.allocations === undefined)
+  @ValidateIf(
+    (o: CreateTransactionRequestDto) =>
+      o.allocations === undefined && (o.category_name === undefined || o.category_id !== undefined)
+  )
   @IsInt()
   @Min(1)
   category_id?: number;
+
+  // 직접 입력 카테고리명(#461). category_id 대신 보낸다. 값 검증(1~15자)은 서비스가 처리한다.
+  @IsOptional()
+  category_name?: unknown;
 
   @IsIn(["INCOME", "EXPENSE"])
   transaction_type!: "INCOME" | "EXPENSE";
